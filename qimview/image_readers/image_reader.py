@@ -4,6 +4,7 @@ from .libraw_reader import libraw_supported_formats, read_libraw, has_rawpy
 from .turbojpeg_reader import read_jpeg_turbojpeg, gb_turbo_jpeg, has_turbojpeg
 from .simplejpeg_reader import read_jpeg_simplejpeg, has_simplejpeg
 from .opencv_reader import read_opencv, opencv_supported_formats
+from .pdf_reader import read_pdf, pdf_supported_formats
 from typing import Optional, TYPE_CHECKING
 
 # Avoid circular imports
@@ -43,6 +44,9 @@ class ImageReader:
         for ext in opencv_supported_formats():
             if ext.upper() not in self._plugins:
                 self._plugins[ext.upper()] = read_opencv
+        for ext in pdf_supported_formats():
+            if ext.upper() not in self._plugins:
+                self._plugins[ext.upper()] = read_pdf
         self.file_cache : Optional[FileCache] = None
 
     def extensions(self):
