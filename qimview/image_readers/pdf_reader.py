@@ -8,6 +8,9 @@ from PySide6.QtGui import QImage
 from qimview.utils.viewer_image import ImageFormat, ViewerImage
 
 
+PDF_RENDER_DPI = 150
+
+
 def read_pdf(pdf_filename, image_buffer=None, read_size='full', use_RGB=True,
              verbose=False):
     """Render the first page of a PDF as a ViewerImage.
@@ -24,8 +27,9 @@ def read_pdf(pdf_filename, image_buffer=None, read_size='full', use_RGB=True,
 
     point_size = document.pagePointSize(0)
     scale = {'full': 1, '1/2': 2, '1/4': 4, '1/8': 8}[read_size]
-    width = max(1, round(point_size.width() / scale))
-    height = max(1, round(point_size.height() / scale))
+    dpi_scale = PDF_RENDER_DPI / 72
+    width = max(1, round(point_size.width() * dpi_scale / scale))
+    height = max(1, round(point_size.height() * dpi_scale / scale))
     rendered = document.render(0, QSize(width, height))
     if rendered.isNull():
         raise RuntimeError(f"Failed to render PDF file: {pdf_filename}")
