@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtPdf import QPdfDocument
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPainter
 
 from qimview.utils.viewer_image import ImageFormat, ViewerImage
 
@@ -34,6 +34,15 @@ def read_pdf(pdf_filename, image_buffer=None, read_size='full', use_RGB=True,
     if rendered.isNull():
         raise RuntimeError(f"Failed to render PDF file: {pdf_filename}")
 
+    # PDF pages may contain transparent regions. Composite them onto white
+    # before dropping the alpha channel, otherwise transparent pixels become
+    # black in the RGB image.
+    composited = QImage(rendered.size(), QImage.Format.Format_RGB32)
+    composited.fill(Qt.GlobalColor.white)
+    painter = QPainter(composited)
+    painter.drawImage(0, 0, rendered)
+    painter.end()
+    rendered = composited
     rendered = rendered.convertToFormat(QImage.Format.Format_RGB888)
     width = rendered.width()
     height = rendered.height()
