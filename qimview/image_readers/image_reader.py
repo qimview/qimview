@@ -4,7 +4,8 @@ from .libraw_reader import libraw_supported_formats, read_libraw, has_rawpy
 from .turbojpeg_reader import read_jpeg_turbojpeg, gb_turbo_jpeg, has_turbojpeg
 from .simplejpeg_reader import read_jpeg_simplejpeg, has_simplejpeg
 from .opencv_reader import read_opencv, opencv_supported_formats
-from typing import Optional, TYPE_CHECKING
+from .pdf_reader import read_pdf, pdf_supported_formats
+from typing import Callable, Optional, TYPE_CHECKING
 
 # Avoid circular imports
 # Imports specific for type checking
@@ -29,7 +30,7 @@ def read_jpeg(image_filename, image_buffer, read_size='full', use_RGB=True, verb
 class ImageReader:
     def __init__(self):
         # set default plugins
-        self._plugins = {
+        self._plugins: dict[str, Callable[..., ViewerImage]] = {
             ".JPG":read_jpeg,
             ".JPEG":read_jpeg,
             ".36P": read_jpeg,
@@ -43,6 +44,9 @@ class ImageReader:
         for ext in opencv_supported_formats():
             if ext.upper() not in self._plugins:
                 self._plugins[ext.upper()] = read_opencv
+        for ext in pdf_supported_formats():
+            if ext.upper() not in self._plugins:
+                self._plugins[ext.upper()] = read_pdf
         self.file_cache : Optional[FileCache] = None
 
     def extensions(self):
@@ -62,7 +66,8 @@ class ImageReader:
         for ext in extensions:
             self._plugins[ext.upper()] = callback
 
-    def read(self, filename, buffer=None, read_size='full', use_RGB=True, verbose=False, check_filecache_size=True):
+    def read(self, filename, buffer=None, read_size='full', use_RGB=True, verbose=False,
+             check_filecache_size=True, page=0):
         extension = os.path.splitext(filename)[1].upper()
         if extension not in self._plugins:
             print(  f"ERROR: ImageRead.read({filename}) extension not supported, "
@@ -74,7 +79,11 @@ class ImageReader:
                 # try to get the buffer from the file cache
                 buffer, fromcache = self.file_cache.get_file(filename, check_size=check_filecache_size)
                 print(f" got buffer from cache? {fromcache}")
-            res = self._plugins[extension](filename, buffer, read_size, use_RGB, verbose)
+            reader = self._plugins[extension]
+            if extension == '.PDF' and reader is read_pdf:
+                res = reader(filename, buffer, read_size, use_RGB, verbose, page=page)
+            else:
+                res = reader(filename, buffer, read_size, use_RGB, verbose)
             if res:
                 res.set_filename(filename)
             return res
