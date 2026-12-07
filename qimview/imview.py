@@ -12,7 +12,9 @@ from qimview.image_viewers.image_filter_parameters import ImageFilterParameters
 from qimview.image_viewers.image_filter_parameters_gui import ImageFilterParametersGui
 
 from qimview.image_readers import gb_image_reader
+from qimview.image_readers.pdf_reader import pdf_page_count
 from typing import Union
+import os
 
 # define a Qt window with an OpenGL widget inside it
 # class TestWindow(QtGui.QMainWindow):
@@ -55,6 +57,30 @@ class ImView(QtWidgets.QMainWindow):
         self.filter_params = ImageFilterParameters()
         self.filter_params_gui = ImageFilterParametersGui(self.filter_params, name="TestViewer")
         self.filter_params_gui.set_event_recorder(self.event_recorder)
+        self.input_image_filename = None
+        self.image_area = QtWidgets.QWidget(self.main_widget)
+        self.image_area_layout = QtWidgets.QGridLayout(self.image_area)
+        self.image_area_layout.setContentsMargins(0, 0, 0, 0)
+        self.image_area_layout.setSpacing(0)
+        self.image_area_layout.addWidget(self.widget, 0, 0)
+
+        self.pdf_page_control = QtWidgets.QWidget(self.image_area)
+        pdf_page_layout = QtWidgets.QHBoxLayout(self.pdf_page_control)
+        pdf_page_layout.setContentsMargins(0, 0, 0, 0)
+        pdf_page_layout.addWidget(QtWidgets.QLabel("Page", self.pdf_page_control))
+        self.pdf_page_spin = QtWidgets.QSpinBox(self.pdf_page_control)
+        self.pdf_page_spin.setRange(1, 1)
+        self.pdf_page_spin.setKeyboardTracking(False)
+        self.pdf_page_spin.valueChanged.connect(self.select_pdf_page)
+        pdf_page_layout.addWidget(self.pdf_page_spin)
+        self.pdf_page_count_label = QtWidgets.QLabel("of 1", self.pdf_page_control)
+        pdf_page_layout.addWidget(self.pdf_page_count_label)
+        self.image_area_layout.addWidget(
+            self.pdf_page_control, 0, 0,
+            QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignRight,
+        )
+        self.pdf_page_control.raise_()
+        self.pdf_page_control.hide()
 
         hor_layout = QtWidgets.QHBoxLayout()
         self.filter_params_gui.add_blackpoint(hor_layout, self.update_image_intensity_event)
@@ -68,7 +94,7 @@ class ImView(QtWidgets.QMainWindow):
         self.filter_params_gui.add_g_b(hor_layout, self.update_image_intensity_event)
 
         vertical_layout.addLayout(hor_layout)
-        vertical_layout.addWidget(self.widget)
+        vertical_layout.addWidget(self.image_area)
 
         self.show()
 
@@ -87,15 +113,41 @@ class ImView(QtWidgets.QMainWindow):
             # Ask for input file
             filename =  QtWidgets.QFileDialog.getOpenFileName(caption="imview: Select input image")
             params['input_image'] = filename[0]
-        im = gb_image_reader.read(params['input_image'])
+        self.input_image_filename = params['input_image']
+        page = 0
+        if os.path.splitext(self.input_image_filename)[1].lower() == ".pdf":
+            try:
+                page_count = pdf_page_count(self.input_image_filename)
+            except RuntimeError as error:
+                print(f"Failed to read PDF page count: {error}")
+                self.pdf_page_control.hide()
+            else:
+                self.pdf_page_spin.blockSignals(True)
+                self.pdf_page_spin.setRange(1, page_count)
+                self.pdf_page_spin.setValue(1)
+                self.pdf_page_spin.blockSignals(False)
+                self.pdf_page_count_label.setText(f"of {page_count}")
+                self.pdf_page_control.show()
+        else:
+            self.pdf_page_control.hide()
+        im = gb_image_reader.read(self.input_image_filename, page=page)
         self.widget.set_image(im)
-        self.widget.image_name = params['input_image']
+        self.widget.image_name = self.input_image_filename
 
         if params['ref'] is not None:
             im = gb_image_reader.read(params['ref'])
             print(f"im ref {im}")
             if im:
                 self.widget.set_image_ref(im)
+
+    def select_pdf_page(self, page_number):
+        if self.input_image_filename is None:
+            return
+        page = page_number - 1
+        image = gb_image_reader.read(self.input_image_filename, page=page)
+        if image is not None:
+            self.widget.set_image(image)
+            self.widget.image_name = self.input_image_filename
 
     def update_image_intensity_event(self):
         self.widget.filter_params.copy_from(self.filter_params)

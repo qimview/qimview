@@ -6,7 +6,7 @@ import os
 import psutil
 from qimview.utils.viewer_image import ViewerImage
 
-class ImageCache(BaseCache[str, ViewerImage, float]):
+class ImageCache(BaseCache[tuple[str, int], ViewerImage, float]):
     """
         Save output bytes from read() function into a cache indexed by the filename
         inherits from BaseCache, with
@@ -26,14 +26,26 @@ class ImageCache(BaseCache[str, ViewerImage, float]):
         self.max_cache_size = int(total_memory * 0.25)
         self.verbose : bool = True
 
-    def has_image(self, filename):
-        # is it too slow
+    @staticmethod
+    def _cache_key(filename, page=0):
+        return os.path.abspath(filename), page
+
+    def has_image(self, filename, page=0):
+        return self._cache_key(filename, page) in self.cache_list
+
+    def remove_image(self, filename, page=None):
+        if page is not None:
+            return self.remove(self._cache_key(filename, page))
+
         filename = os.path.abspath(filename)
-        return filename in self.cache_list
+        keys = [key for key in self.cache_list if key[0] == filename]
+        for key in keys:
+            self.remove(key)
+        return bool(keys)
 
     def get_image(self, filename, read_size='full', verbose=False,
                   use_RGB=True, image_transform=None,
-                  check_size=True):
+                  check_size=True, page=0):
         """
         :param filename:
         :param show_timing:
@@ -42,8 +54,9 @@ class ImageCache(BaseCache[str, ViewerImage, float]):
         start = get_time()
         # Get absolute normalized path
         filename = os.path.abspath(filename)
+        cache_key = (filename, page)
         # print(f"image cache get_image({filename})")
-        image_data = self.search(filename)
+        image_data = self.search(cache_key)
         mtime = os.path.getmtime(filename)
 
         if image_data is not None:
@@ -52,14 +65,14 @@ class ImageCache(BaseCache[str, ViewerImage, float]):
             else:
                 # Remove outdated cache element
                 self.cache.remove(image_data)
-                self.cache_list.remove(filename)
+                self.cache_list.remove(cache_key)
 
         image = gb_image_reader.read(filename, None, read_size, use_RGB=use_RGB, verbose=verbose,
-                                            check_filecache_size=check_size)
+                             check_filecache_size=check_size, page=page)
         if image is not None:
             if image_transform is not None:
                 image = image_transform(image)
-            self.append(filename, image, extra=mtime, check_size=check_size)
+            self.append(cache_key, image, extra=mtime, check_size=check_size)
             self._print_log(" get_image after read_image took {0:0.3f} sec.".format(get_time() - start))
         else:
             print(f"Failed to load image {filename}")
