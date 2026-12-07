@@ -5,16 +5,15 @@ import json
 
 from qimview.tests_utils.event_recorder import EventRecorder
 from qimview.tests_utils.event_player   import EventPlayer
-from qimview.tests_utils.qtdump import *
+from qimview.tests_utils.qtdump import RESIZE_EVENTS
 from qimview.image_viewers.qt_image_viewer import QTImageViewer
 from qimview.image_viewers.gl_image_viewer import GLImageViewer
 from qimview.image_viewers.image_filter_parameters import ImageFilterParameters
 from qimview.image_viewers.image_filter_parameters_gui import ImageFilterParametersGui
+from qimview.image_viewers.pdf_page_control import PdfPageControl
 
 from qimview.image_readers import gb_image_reader
-from qimview.image_readers.pdf_reader import pdf_page_count
 from typing import Union
-import os
 
 # define a Qt window with an OpenGL widget inside it
 # class TestWindow(QtGui.QMainWindow):
@@ -64,17 +63,8 @@ class ImView(QtWidgets.QMainWindow):
         self.image_area_layout.setSpacing(0)
         self.image_area_layout.addWidget(self.widget, 0, 0)
 
-        self.pdf_page_control = QtWidgets.QWidget(self.image_area)
-        pdf_page_layout = QtWidgets.QHBoxLayout(self.pdf_page_control)
-        pdf_page_layout.setContentsMargins(0, 0, 0, 0)
-        pdf_page_layout.addWidget(QtWidgets.QLabel("Page", self.pdf_page_control))
-        self.pdf_page_spin = QtWidgets.QSpinBox(self.pdf_page_control)
-        self.pdf_page_spin.setRange(1, 1)
-        self.pdf_page_spin.setKeyboardTracking(False)
-        self.pdf_page_spin.valueChanged.connect(self.select_pdf_page)
-        pdf_page_layout.addWidget(self.pdf_page_spin)
-        self.pdf_page_count_label = QtWidgets.QLabel("of 1", self.pdf_page_control)
-        pdf_page_layout.addWidget(self.pdf_page_count_label)
+        self.pdf_page_control = PdfPageControl(self.image_area)
+        self.pdf_page_control.pageChanged.connect(self.select_pdf_page)
         self.image_area_layout.addWidget(
             self.pdf_page_control, 0, 0,
             QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignRight,
@@ -114,23 +104,8 @@ class ImView(QtWidgets.QMainWindow):
             filename =  QtWidgets.QFileDialog.getOpenFileName(caption="imview: Select input image")
             params['input_image'] = filename[0]
         self.input_image_filename = params['input_image']
-        page = 0
-        if os.path.splitext(self.input_image_filename)[1].lower() == ".pdf":
-            try:
-                page_count = pdf_page_count(self.input_image_filename)
-            except RuntimeError as error:
-                print(f"Failed to read PDF page count: {error}")
-                self.pdf_page_control.hide()
-            else:
-                self.pdf_page_spin.blockSignals(True)
-                self.pdf_page_spin.setRange(1, page_count)
-                self.pdf_page_spin.setValue(1)
-                self.pdf_page_spin.blockSignals(False)
-                self.pdf_page_count_label.setText(f"of {page_count}")
-                self.pdf_page_control.show()
-        else:
-            self.pdf_page_control.hide()
-        im = gb_image_reader.read(self.input_image_filename, page=page)
+        self.pdf_page_control.set_pdf(self.input_image_filename)
+        im = gb_image_reader.read(self.input_image_filename, page=self.pdf_page_control.page_index)
         self.widget.set_image(im)
         self.widget.image_name = self.input_image_filename
 
@@ -140,10 +115,9 @@ class ImView(QtWidgets.QMainWindow):
             if im:
                 self.widget.set_image_ref(im)
 
-    def select_pdf_page(self, page_number):
+    def select_pdf_page(self, page):
         if self.input_image_filename is None:
             return
-        page = page_number - 1
         image = gb_image_reader.read(self.input_image_filename, page=page)
         if image is not None:
             self.widget.set_image(image)

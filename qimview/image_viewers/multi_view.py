@@ -12,10 +12,10 @@ from qimview.utils.viewer_image   import ImageFormat
 from qimview.utils.menu_selection import MenuSelection
 from qimview.utils.mvlabel        import MVLabel
 from qimview.cache                import ImageCache
-from qimview.image_readers.pdf_reader import pdf_page_count
 from qimview.image_viewers        import (QTImageViewer, GLImageViewer, GLImageViewerShaders,
                                           ImageFilterParameters, ImageFilterParametersGui)
 from qimview.image_viewers.image_viewer import ImageViewer
+from qimview.image_viewers.pdf_page_control import PdfPageControl
 from .fullscreen_helper                 import FullScreenHelper
 from .multi_view_key_events             import MultiViewKeyEvents
 from .multi_view_mouse_events           import MultiViewMouseEvents
@@ -101,18 +101,8 @@ class MultiView(QtWidgets.QWidget):
 
         self.current_image_filename = None
         self.pdf_page_by_filename = {}
-        self.pdf_page_count_by_filename = {}
-        self.pdf_page_widget = QtWidgets.QWidget(self)
-        page_layout = QtWidgets.QHBoxLayout(self.pdf_page_widget)
-        page_layout.setContentsMargins(0, 0, 0, 0)
-        page_layout.addWidget(QtWidgets.QLabel("Page", self.pdf_page_widget))
-        self.pdf_page_spin = QtWidgets.QSpinBox(self.pdf_page_widget)
-        self.pdf_page_count_label = QtWidgets.QLabel("of 1", self.pdf_page_widget)
-        self.pdf_page_spin.setRange(1, 1)
-        self.pdf_page_spin.setKeyboardTracking(False)
-        page_layout.addWidget(self.pdf_page_spin)
-        page_layout.addWidget(self.pdf_page_count_label)
-        self.pdf_page_spin.valueChanged.connect(self.select_pdf_page)
+        self.pdf_page_widget = PdfPageControl(self)
+        self.pdf_page_widget.pageChanged.connect(self.select_pdf_page)
 
         self.filter_params = ImageFilterParameters()
         self.filter_params_gui = ImageFilterParametersGui(self.filter_params)
@@ -408,40 +398,24 @@ class MultiView(QtWidgets.QWidget):
         self.pdf_page_widget.move(x, y)
         self.pdf_page_widget.raise_()
 
-    def update_pdf_page_control(self):
+    def update_pdf_page_control(self, refresh=False):
         filename = self.image_dict[self.output_label_current_image]
         if not isinstance(filename, (str, os.PathLike)) or os.path.splitext(filename)[1].lower() != ".pdf":
-            self.pdf_page_widget.hide()
+            self.pdf_page_widget.clear_pdf()
             return
 
         filename = os.path.abspath(filename)
-        try:
-            page_count = self.pdf_page_count_by_filename.get(filename)
-            if page_count is None:
-                page_count = pdf_page_count(filename)
-                self.pdf_page_count_by_filename[filename] = page_count
-        except RuntimeError as error:
-            print(f"Failed to read PDF page count for {filename}: {error}")
-            self.pdf_page_widget.hide()
-            return
+        page = self.pdf_page_by_filename.get(filename, 0)
+        if self.pdf_page_widget.set_pdf(filename, page, refresh=refresh):
+            self.pdf_page_by_filename[filename] = self.pdf_page_widget.page_index
 
-        page = min(max(self.pdf_page_by_filename.get(filename, 0), 0), page_count - 1)
-        self.pdf_page_by_filename[filename] = page
-        self.pdf_page_spin.blockSignals(True)
-        self.pdf_page_spin.setRange(1, page_count)
-        self.pdf_page_spin.setValue(page + 1)
-        self.pdf_page_spin.blockSignals(False)
-        self.pdf_page_count_label.setText(f"of {page_count}")
-        self.pdf_page_widget.show()
-
-    def select_pdf_page(self, page_number):
+    def select_pdf_page(self, page):
         if not self.output_label_current_image:
             return
         filename = self.image_dict.get(self.output_label_current_image)
         if not isinstance(filename, (str, os.PathLike)) or os.path.splitext(filename)[1].lower() != ".pdf":
             return
         filename = os.path.abspath(filename)
-        page = page_number - 1
         if self.pdf_page_by_filename.get(filename, 0) != page:
             self.pdf_page_by_filename[filename] = page
             self.update_image()
@@ -628,7 +602,7 @@ class MultiView(QtWidgets.QWidget):
             return
 
         self.update_label_fonts()
-        self.update_pdf_page_control()
+        self.update_pdf_page_control(refresh=reload)
 
         # If not found, set to 0
         if self._active_viewer not in self.image_viewers: 
