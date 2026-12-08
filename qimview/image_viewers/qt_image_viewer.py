@@ -44,6 +44,8 @@ class QTImageViewer(ImageViewer, BaseWidget):
     def __init__(self, parent : Optional[QtWidgets.QWidget] = None, event_recorder=None):
         BaseWidget.__init__(self, parent)
         ImageViewer.__init__(self, self)
+        self.evt_width = self.width()
+        self.evt_height = self.height()
         self.event_recorder = event_recorder
         self.setMouseTracking(True)
         self.anti_aliasing = True
@@ -838,11 +840,12 @@ class QTImageViewer(ImageViewer, BaseWidget):
         if self.trace_calls:
             t = trace_method(self.tab)
         try:
-            self.print_log(f"resize {event.size()}  self {self.width()} {self.height()}")
-            self.evt_width = event.size().width()
-            self.evt_height = event.size().height()
-            BaseWidget.resizeEvent(self, event)
-            self.print_log(f"resize {event.size()}  self {self.width()} {self.height()}")
+            self.evt_width = self.width()
+            self.evt_height = self.height()
+            self.print_log(f"resize {self.evt_width} {self.evt_height}")
+            if isinstance(event, QtGui.QResizeEvent):
+                BaseWidget.resizeEvent(self, event)
+            self.print_log(f"resize {self.width()} {self.height()}")
         except Exception as e:
             print(f"Exception {e}")
 
