@@ -2,6 +2,7 @@
     MultiView class: display and compare multiple images
 """
 import math
+import os
 import types
 from enum                         import Enum, auto
 from typing                       import List, Optional, NewType
@@ -14,6 +15,7 @@ from qimview.cache                import ImageCache
 from qimview.image_viewers        import (QTImageViewer, GLImageViewer, GLImageViewerShaders,
                                           ImageFilterParameters, ImageFilterParametersGui)
 from qimview.image_viewers.image_viewer import ImageViewer
+from qimview.image_viewers.pdf_page_control import PdfPageControl
 from .fullscreen_helper                 import FullScreenHelper
 from .multi_view_key_events             import MultiViewKeyEvents
 from .multi_view_mouse_events           import MultiViewMouseEvents
@@ -36,7 +38,6 @@ class MultiView(QtWidgets.QWidget):
           - synchronized image filters
           - fast switch between images
     """
-
     def __init__(self, parent=None, viewer_mode: ViewerType =ViewerType.QT_VIEWER, 
                  nb_viewers: int =1, image_cache: ImageCache | None = None) -> None:
         """
@@ -99,6 +100,9 @@ class MultiView(QtWidgets.QWidget):
         # self.set_verbosity(self.verbosity_TRACE)
 
         self.current_image_filename = None
+        self.pdf_page_by_filename = {}
+        self.pdf_page_widget = PdfPageControl(self)
+        self.pdf_page_widget.pageChanged.connect(self.select_pdf_page)
 
         self.filter_params = ImageFilterParameters()
         self.filter_params_gui = ImageFilterParametersGui(self.filter_params)
@@ -380,6 +384,42 @@ class MultiView(QtWidgets.QWidget):
         self.button_widget.setLayout(self.button_layout)
         vertical_layout.addWidget(self.button_widget, 0, QtCore.Qt.AlignmentFlag.AlignTop)
 
+    def position_pdf_page_control(self):
+        if self.pdf_page_widget.isHidden() or self._active_viewer is None:
+            return
+
+        viewer_widget = self._active_viewer.widget
+        viewer_origin = viewer_widget.mapTo(self, QtCore.QPoint(0, 0))
+        self.pdf_page_widget.adjustSize()
+        margin = 8
+        x = viewer_origin.x() + viewer_widget.width() - self.pdf_page_widget.width() - margin
+        y = viewer_origin.y() + margin
+        x = max(viewer_origin.x() + margin, min(x, self.width() - self.pdf_page_widget.width() - margin))
+        self.pdf_page_widget.move(x, y)
+        self.pdf_page_widget.raise_()
+
+    def update_pdf_page_control(self, refresh=False):
+        filename = self.image_dict[self.output_label_current_image]
+        if not isinstance(filename, (str, os.PathLike)) or os.path.splitext(filename)[1].lower() != ".pdf":
+            self.pdf_page_widget.clear_pdf()
+            return
+
+        filename = os.path.abspath(filename)
+        page = self.pdf_page_by_filename.get(filename, 0)
+        if self.pdf_page_widget.set_pdf(filename, page, refresh=refresh):
+            self.pdf_page_by_filename[filename] = self.pdf_page_widget.page_index
+
+    def select_pdf_page(self, page):
+        if not self.output_label_current_image:
+            return
+        filename = self.image_dict.get(self.output_label_current_image)
+        if not isinstance(filename, (str, os.PathLike)) or os.path.splitext(filename)[1].lower() != ".pdf":
+            return
+        filename = os.path.abspath(filename)
+        if self.pdf_page_by_filename.get(filename, 0) != page:
+            self.pdf_page_by_filename[filename] = page
+            self.update_image()
+
     def layout_parameters(self, parameters_layout):
         # Sync filter and keep zoom options
         self.sync_filters = QtWidgets.QCheckBox("Sync")
@@ -456,8 +496,10 @@ class MultiView(QtWidgets.QWidget):
             image_transform = None
             self.print_log(f"MultiView.get_output_image() image_filename:{image_filename}")
 
+            page = self.pdf_page_by_filename.get(os.path.abspath(image_filename), 0)
             image_data, _ = self.cache.get_image(image_filename, self.read_size, verbose=self.show_timing_detailed(),
-                                                use_RGB=not self.use_opengl, image_transform=image_transform)
+                                                use_RGB=not self.use_opengl, image_transform=image_transform,
+                                                page=page)
         # elif isinstance(img, np.ndarray):
         #     if len(img.shape) == 3 and img.shape[2]==3:
         #         image_data = ViewerImage(img)
@@ -502,7 +544,7 @@ class MultiView(QtWidgets.QWidget):
         image_transform = None
         if reload:
             for f in image_filenames:
-                self.cache.remove(f)
+                self.cache.remove_image(f, page=None)
         self.cache.add_images(image_filenames, self.read_size, verbose=False, use_RGB=not self.use_opengl,
                              image_transform=image_transform)
 
@@ -560,6 +602,7 @@ class MultiView(QtWidgets.QWidget):
             return
 
         self.update_label_fonts()
+        self.update_pdf_page_control(refresh=reload)
 
         # If not found, set to 0
         if self._active_viewer not in self.image_viewers: 
@@ -659,6 +702,8 @@ class MultiView(QtWidgets.QWidget):
             print("end save image to clipboard")
             self._active_viewer.set_clipboard(None, False)
 
+        self.position_pdf_page_control()
+
         # self.image_scroll_area.adjustSize()
         # if self.show_timing():
         print(f" Update image took {(get_time() - update_image_start)*1000:0.0f} ms")
@@ -701,6 +746,10 @@ class MultiView(QtWidgets.QWidget):
 
     def mouseDoubleClickEvent(self, event):
         self._mouse_events.mouse_double_click_event(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.position_pdf_page_control()
 
     def mousePressEvent(self, event):
         self._mouse_events.mouse_press_event(event)

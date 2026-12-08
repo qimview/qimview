@@ -5,11 +5,12 @@ import json
 
 from qimview.tests_utils.event_recorder import EventRecorder
 from qimview.tests_utils.event_player   import EventPlayer
-from qimview.tests_utils.qtdump import *
+from qimview.tests_utils.qtdump import RESIZE_EVENTS
 from qimview.image_viewers.qt_image_viewer import QTImageViewer
 from qimview.image_viewers.gl_image_viewer import GLImageViewer
 from qimview.image_viewers.image_filter_parameters import ImageFilterParameters
 from qimview.image_viewers.image_filter_parameters_gui import ImageFilterParametersGui
+from qimview.image_viewers.pdf_page_control import PdfPageControl
 
 from qimview.image_readers import gb_image_reader
 from typing import Union
@@ -55,6 +56,21 @@ class ImView(QtWidgets.QMainWindow):
         self.filter_params = ImageFilterParameters()
         self.filter_params_gui = ImageFilterParametersGui(self.filter_params, name="TestViewer")
         self.filter_params_gui.set_event_recorder(self.event_recorder)
+        self.input_image_filename = None
+        self.image_area = QtWidgets.QWidget(self.main_widget)
+        self.image_area_layout = QtWidgets.QGridLayout(self.image_area)
+        self.image_area_layout.setContentsMargins(0, 0, 0, 0)
+        self.image_area_layout.setSpacing(0)
+        self.image_area_layout.addWidget(self.widget, 0, 0)
+
+        self.pdf_page_control = PdfPageControl(self.image_area)
+        self.pdf_page_control.pageChanged.connect(self.select_pdf_page)
+        self.image_area_layout.addWidget(
+            self.pdf_page_control, 0, 0,
+            QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignRight,
+        )
+        self.pdf_page_control.raise_()
+        self.pdf_page_control.hide()
 
         hor_layout = QtWidgets.QHBoxLayout()
         self.filter_params_gui.add_blackpoint(hor_layout, self.update_image_intensity_event)
@@ -68,7 +84,7 @@ class ImView(QtWidgets.QMainWindow):
         self.filter_params_gui.add_g_b(hor_layout, self.update_image_intensity_event)
 
         vertical_layout.addLayout(hor_layout)
-        vertical_layout.addWidget(self.widget)
+        vertical_layout.addWidget(self.image_area)
 
         self.show()
 
@@ -87,15 +103,25 @@ class ImView(QtWidgets.QMainWindow):
             # Ask for input file
             filename =  QtWidgets.QFileDialog.getOpenFileName(caption="imview: Select input image")
             params['input_image'] = filename[0]
-        im = gb_image_reader.read(params['input_image'])
+        self.input_image_filename = params['input_image']
+        self.pdf_page_control.set_pdf(self.input_image_filename)
+        im = gb_image_reader.read(self.input_image_filename, page=self.pdf_page_control.page_index)
         self.widget.set_image(im)
-        self.widget.image_name = params['input_image']
+        self.widget.image_name = self.input_image_filename
 
         if params['ref'] is not None:
             im = gb_image_reader.read(params['ref'])
             print(f"im ref {im}")
             if im:
                 self.widget.set_image_ref(im)
+
+    def select_pdf_page(self, page):
+        if self.input_image_filename is None:
+            return
+        image = gb_image_reader.read(self.input_image_filename, page=page)
+        if image is not None:
+            self.widget.set_image(image)
+            self.widget.image_name = self.input_image_filename
 
     def update_image_intensity_event(self):
         self.widget.filter_params.copy_from(self.filter_params)
