@@ -403,7 +403,8 @@ PYBIND11_MODULE(decode_video_py, m) {
             ARG(devide_type_name) = nullptr, 
             ARG(video_stream_index) = -1,
             ARG(num_threads) = 4,
-            ARG(thread_type) = "FRAME")
+            ARG(thread_type) = "FRAME",
+            ARG(enable_audio) = true)
     .def("nextFrame",        &AV::VideoDecoder::nextFrame, "Decode next video frame", ARG(convert) = true)
     .def("getFrame",         &AV::VideoDecoder::getFrame, py::return_value_policy::reference)
     .def("seek",             &AV::VideoDecoder::seek)
@@ -412,6 +413,14 @@ PYBIND11_MODULE(decode_video_py, m) {
     .def("getFormatContext", &AV::VideoDecoder::getFormatContext,                       py::return_value_policy::reference)
     .def("get_nb_frames",    &AV::VideoDecoder::get_nb_frames)
     .def("useHw",            &AV::VideoDecoder::useHw)
+    .def("hasAudio",         &AV::VideoDecoder::hasAudio)
+    .def("audioEnabled",     &AV::VideoDecoder::audioEnabled)
+    .def("setAudioEnabled",  &AV::VideoDecoder::setAudioEnabled, ARG(enabled))
+    .def("setAudioPosition", &AV::VideoDecoder::setAudioPosition, ARG(seconds))
+    .def("clearAudioData",   &AV::VideoDecoder::clearAudioData)
+    .def("readAudioData",    &AV::VideoDecoder::readAudioData, ARG(max_bytes))
+    .def("audioSampleRate",  &AV::VideoDecoder::audioSampleRate)
+    .def("audioChannels",    &AV::VideoDecoder::audioChannels)
     .def("get_codec_ctx",     &AV::VideoDecoder::get_codec_ctx, py::return_value_policy::reference)
     ;
 

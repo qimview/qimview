@@ -19,7 +19,7 @@ FetchContent_MakeAvailable(pybind11)
 
 MESSAGE(" pybind11_SOURCE_DIR ${pybind11_SOURCE_DIR} pybind11_BINARY_DIR ${pybind11_BINARY_DIR}")
 
-find_package(FFMPEG COMPONENTS avcodec avdevice avfilter avformat avutil)
+find_package(FFMPEG COMPONENTS avcodec avdevice avfilter avformat avutil swresample)
 
 if(FFMPEG_FOUND)
 #  FFMPEG_INCLUDE_DIRS  - Include directory necessary for using the required components headers.
@@ -45,6 +45,7 @@ target_link_libraries( decode_video_lib PUBLIC
         FFMPEG::avutil
         FFMPEG::avcodec
         FFMPEG::avformat
+        FFMPEG::swresample
         pybind11::module
         ${Python_LIBRARIES}
 )
