@@ -63,6 +63,8 @@ class VideoPlayerBase(QtWidgets.QWidget):
         # G_B adjustment
         self.filter_params_gui.add_g_b(filters_layout, self.update_image_intensity_event)
 
+        filters_widget.setVisible(False)
+
         return filters_widget
 
     def update_image_intensity_event(self):

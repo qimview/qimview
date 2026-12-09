@@ -43,6 +43,7 @@ extern "C" {
 #include <libavutil/opt.h>
 #include <libavutil/avassert.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mathematics.h>
 }
  
 #include <chrono>
@@ -223,6 +224,11 @@ namespace AV
           return res; // success
       }
       return res; // failure
+    }
+
+    int FormatContext::readPacket(AVPacket* pkt)
+    {
+      return av_read_frame(_format_ctx, pkt);
     }
 
     //-----------------------------------------------------------------------------------------------
@@ -620,7 +626,8 @@ bool AV::VideoDecoder::open(
         const char* device_type_name, 
         const int&  video_stream_index,
         const int&  num_threads,
-        const std::string&  thread_type // should be "SLICE" or "FRAME"
+  const std::string&  thread_type, // should be "SLICE" or "FRAME"
+  bool enable_audio
         )
 {
   try {
@@ -656,6 +663,84 @@ bool AV::VideoDecoder::open(
         _codec_ctx.setThreading(num_threads, FF_THREAD_FRAME);
     }
     _codec_ctx.open(codec);
+
+    _audio_enabled = false;
+    _has_audio = false;
+    _audio_stream_index = -1;
+    _clearAudioQueue();
+    _audio_next_sample = 0;
+    _audio_discard_before_sample = 0;
+
+    if (enable_audio) {
+      try {
+        const AVCodec* audio_codec = nullptr;
+        const int audio_stream_index = av_find_best_stream(
+            _format_ctx.get(), AVMEDIA_TYPE_AUDIO, -1, _stream_index, &audio_codec, 0);
+        if (audio_stream_index >= 0 && audio_codec != nullptr) {
+          AVStream* audio_stream = _format_ctx.get()->streams[audio_stream_index];
+          _audio_codec_ctx.alloc(audio_codec);
+          _audio_codec_ctx.initFromParam(audio_stream->codecpar);
+          _audio_codec_ctx.open(audio_codec);
+          _audio_stream_index = audio_stream_index;
+          _audio_time_base = audio_stream->time_base;
+          _audio_frame = av_frame_alloc();
+          if (_audio_frame == nullptr)
+            throw AVException("Failed to allocate audio frame");
+
+          AVChannelLayout input_layout{};
+          AVChannelLayout output_layout{};
+          AVCodecContext* audio_context = _audio_codec_ctx.get();
+          const bool ambisonic_input =
+              audio_context->ch_layout.order == AV_CHANNEL_ORDER_AMBISONIC;
+          const int input_channels = audio_context->ch_layout.nb_channels;
+          if (ambisonic_input && input_channels > 0) {
+            av_channel_layout_default(&input_layout, input_channels);
+          } else if (input_channels > 0) {
+            av_channel_layout_copy(&input_layout, &audio_context->ch_layout);
+          } else {
+            av_channel_layout_default(&input_layout, 2);
+          }
+          av_channel_layout_default(&output_layout, _audio_channels);
+          const int swr_result = swr_alloc_set_opts2(
+              &_swr_ctx,
+              &output_layout,
+              AV_SAMPLE_FMT_S16,
+              _audio_sample_rate,
+              &input_layout,
+              audio_context->sample_fmt,
+              audio_context->sample_rate,
+              0,
+              nullptr);
+          av_channel_layout_uninit(&input_layout);
+          av_channel_layout_uninit(&output_layout);
+          if (swr_result < 0 || _swr_ctx == nullptr)
+            throw AVException("Failed to allocate audio resampler");
+
+          if (ambisonic_input && input_channels == 4) {
+            const double acn_to_stereo[] = {
+                0.7071,  0.5, 0.0, 0.5,
+                0.7071, -0.5, 0.0, 0.5,
+            };
+            if (swr_set_matrix(_swr_ctx, acn_to_stereo, input_channels) < 0)
+              throw AVException("Failed to configure ambisonic stereo downmix");
+          }
+          if (swr_init(_swr_ctx) < 0)
+            throw AVException("Failed to initialize audio resampler");
+
+          _has_audio = true;
+          _audio_enabled = true;
+        }
+      } catch (const AVException& error) {
+        std::cerr << "Audio disabled: " << error.what() << std::endl;
+        _audio_enabled = false;
+        _has_audio = false;
+        _audio_stream_index = -1;
+        if (_audio_frame != nullptr)
+          av_frame_free(&_audio_frame);
+        if (_swr_ctx != nullptr)
+          swr_free(&_swr_ctx);
+      }
+    }
     return true;
   }
   catch (AV::AVException except) {
@@ -666,12 +751,179 @@ bool AV::VideoDecoder::open(
 
 }
 
+  void AV::VideoDecoder::_clearAudioQueue()
+  {
+    std::lock_guard<std::mutex> lock(_audio_mutex);
+    _audio_queue.clear();
+    _audio_queue_bytes = 0;
+  }
+
+  void AV::VideoDecoder::setAudioEnabled(bool enabled)
+  {
+    _audio_enabled.store(enabled && _has_audio);
+    if (!enabled)
+      _clearAudioQueue();
+  }
+
+  void AV::VideoDecoder::setAudioPosition(double seconds)
+  {
+    std::lock_guard<std::mutex> lock(_audio_mutex);
+    _audio_discard_before_sample = static_cast<int64_t>(
+      std::max(0.0, seconds) * _audio_sample_rate + 0.5);
+  }
+
+  void AV::VideoDecoder::clearAudioData()
+  {
+    _clearAudioQueue();
+  }
+
+  py::bytes AV::VideoDecoder::readAudioData(int max_bytes)
+  {
+    if (max_bytes <= 0)
+      return py::bytes();
+
+    const size_t bytes_per_sample_frame = static_cast<size_t>(_audio_channels * 2);
+    const size_t requested_bytes = static_cast<size_t>(max_bytes) -
+      (static_cast<size_t>(max_bytes) % bytes_per_sample_frame);
+    std::vector<uint8_t> output;
+    output.reserve(requested_bytes);
+
+    {
+      std::lock_guard<std::mutex> lock(_audio_mutex);
+      while (!_audio_queue.empty() && output.size() < requested_bytes) {
+        AudioChunk& chunk = _audio_queue.front();
+        size_t remaining = chunk.data.size() - chunk.offset_bytes;
+        int64_t current_sample = chunk.start_sample +
+          static_cast<int64_t>(chunk.offset_bytes / bytes_per_sample_frame);
+
+        if (current_sample < _audio_discard_before_sample) {
+          const int64_t samples_to_skip = std::min<int64_t>(
+            _audio_discard_before_sample - current_sample,
+            static_cast<int64_t>(remaining / bytes_per_sample_frame));
+          const size_t bytes_to_skip = static_cast<size_t>(samples_to_skip) *
+            bytes_per_sample_frame;
+          chunk.offset_bytes += bytes_to_skip;
+          _audio_queue_bytes -= bytes_to_skip;
+          remaining -= bytes_to_skip;
+          if (remaining == 0) {
+            _audio_queue.pop_front();
+            continue;
+          }
+        }
+
+        size_t bytes_to_copy = std::min(requested_bytes - output.size(), remaining);
+        bytes_to_copy -= bytes_to_copy % bytes_per_sample_frame;
+        if (bytes_to_copy == 0)
+          break;
+        output.insert(output.end(), chunk.data.begin() + chunk.offset_bytes,
+                chunk.data.begin() + chunk.offset_bytes + bytes_to_copy);
+        chunk.offset_bytes += bytes_to_copy;
+        _audio_queue_bytes -= bytes_to_copy;
+        if (chunk.offset_bytes == chunk.data.size())
+          _audio_queue.pop_front();
+      }
+    }
+
+    if (output.empty())
+      return py::bytes();
+    return py::bytes(reinterpret_cast<const char*>(output.data()), output.size());
+  }
+
+  void AV::VideoDecoder::_queueAudioFrame(int64_t fallback_pts)
+  {
+    if (!_audio_enabled.load() || _audio_frame == nullptr || _swr_ctx == nullptr ||
+      _audio_frame->nb_samples <= 0)
+      return;
+
+    const int input_rate = _audio_codec_ctx.get()->sample_rate;
+    if (input_rate <= 0)
+      return;
+    const int64_t delay = swr_get_delay(_swr_ctx, input_rate);
+    const int output_capacity = static_cast<int>(av_rescale_rnd(
+      delay + _audio_frame->nb_samples,
+      _audio_sample_rate,
+      input_rate,
+      AV_ROUND_UP));
+    if (output_capacity <= 0)
+      return;
+
+    const size_t bytes_per_sample_frame = static_cast<size_t>(_audio_channels * 2);
+    std::vector<uint8_t> pcm(static_cast<size_t>(output_capacity) * bytes_per_sample_frame);
+    uint8_t* output_planes[1] = {pcm.data()};
+    const uint8_t** input_planes =
+      const_cast<const uint8_t**>(_audio_frame->extended_data);
+    const int converted_samples = swr_convert(
+      _swr_ctx,
+      output_planes,
+      output_capacity,
+      input_planes,
+      _audio_frame->nb_samples);
+    if (converted_samples <= 0)
+      return;
+    pcm.resize(static_cast<size_t>(converted_samples) * bytes_per_sample_frame);
+
+    int64_t pts = _audio_frame->best_effort_timestamp;
+    if (pts == AV_NOPTS_VALUE)
+      pts = fallback_pts;
+    int64_t start_sample = _audio_next_sample;
+    if (pts != AV_NOPTS_VALUE) {
+      start_sample = av_rescale_q(pts, _audio_time_base, AVRational{1, _audio_sample_rate});
+      start_sample -= av_rescale_rnd(delay, _audio_sample_rate, input_rate, AV_ROUND_UP);
+    }
+    _audio_next_sample = start_sample + converted_samples;
+
+    std::lock_guard<std::mutex> lock(_audio_mutex);
+    while (!_audio_queue.empty() && _audio_queue_bytes + pcm.size() > _max_audio_queue_bytes) {
+      _audio_queue_bytes -= _audio_queue.front().data.size() -
+        _audio_queue.front().offset_bytes;
+      _audio_queue.pop_front();
+    }
+    if (pcm.size() <= _max_audio_queue_bytes) {
+      _audio_queue_bytes += pcm.size();
+      _audio_queue.push_back(AudioChunk{std::move(pcm), start_sample, 0});
+    }
+  }
+
+  void AV::VideoDecoder::_decodeAudioPacket(const AVPacket* packet)
+  {
+    if (!_audio_enabled.load() || _audio_codec_ctx.get() == nullptr)
+      return;
+
+    int send_result = avcodec_send_packet(_audio_codec_ctx.get(), packet);
+    if (send_result == AVERROR(EAGAIN)) {
+      while (avcodec_receive_frame(_audio_codec_ctx.get(), _audio_frame) == 0) {
+        _queueAudioFrame(packet->pts);
+        av_frame_unref(_audio_frame);
+      }
+      send_result = avcodec_send_packet(_audio_codec_ctx.get(), packet);
+    }
+    if (send_result < 0)
+      return;
+
+    while (true) {
+      const int receive_result = avcodec_receive_frame(_audio_codec_ctx.get(), _audio_frame);
+      if (receive_result == AVERROR(EAGAIN) || receive_result == AVERROR_EOF)
+        break;
+      if (receive_result < 0)
+        break;
+      _queueAudioFrame(packet->pts);
+      av_frame_unref(_audio_frame);
+    }
+  }
+
 bool AV::VideoDecoder::seek(int64_t timestamp)
 {
     int ret = av_seek_frame(_format_ctx.get(),_stream_index,timestamp,
                 AVSEEK_FLAG_FRAME | AVSEEK_FLAG_BACKWARD);
     if (ret<0) return false;
     avcodec_flush_buffers(_codec_ctx.get());
+    if (_audio_codec_ctx.get() != nullptr)
+      avcodec_flush_buffers(_audio_codec_ctx.get());
+    if (_swr_ctx != nullptr) {
+      swr_close(_swr_ctx);
+      swr_init(_swr_ctx);
+    }
+    _clearAudioQueue();
     // int ret = avformat_seek_file(_format_ctx.get(),_stream_index,INT64_MIN,seekTarget,INT64_MAX,0);
     return true;
 }
@@ -683,6 +935,13 @@ bool AV::VideoDecoder::seek_file(int64_t timestamp)
                 AVSEEK_FLAG_FRAME | AVSEEK_FLAG_BACKWARD);
     if (ret<0) return false;
     avcodec_flush_buffers(_codec_ctx.get());
+    if (_audio_codec_ctx.get() != nullptr)
+      avcodec_flush_buffers(_audio_codec_ctx.get());
+    if (_swr_ctx != nullptr) {
+      swr_close(_swr_ctx);
+      swr_init(_swr_ctx);
+    }
+    _clearAudioQueue();
     return true;
 }
 
@@ -708,9 +967,23 @@ int AV::VideoDecoder::nextFrame(bool convert)
     int response;
     while (true) 
     {
-        if (send_packet)
-            res =_format_ctx.readVideoFrame(_packet.get(), _stream_index);
-        if (res == 0) {
+      if (send_packet) {
+        res = _format_ctx.readPacket(_packet.get());
+        if (res < 0)
+          return res;
+
+        if (_packet.get()->stream_index == _audio_stream_index) {
+          _decodeAudioPacket(_packet.get());
+          _packet.unRef();
+          continue;
+        }
+        if (_packet.get()->stream_index != _stream_index) {
+          _packet.unRef();
+          continue;
+        }
+      }
+
+      {
             // std::cout << "nextFrame: packet pts=" << _packet.get()->pts 
             //           << std::endl;
             auto responses = _codec_ctx.receiveFrame(_packet.get(), frame->get(), send_packet);
@@ -721,6 +994,8 @@ int AV::VideoDecoder::nextFrame(bool convert)
                     send_packet = false;
                     continue;
                 }
+                _packet.unRef();
+                return response;
             }
             else
             {
@@ -730,15 +1005,18 @@ int AV::VideoDecoder::nextFrame(bool convert)
                 else if (response == AVERROR(EAGAIN))
                 {
                     send_packet = true;
+                  _packet.unRef();
                     continue;
                 }
                 else if (response == AVERROR_EOF)
                 {
+                  _packet.unRef();
                     return response;
                 }
-                else if (response < 0) 
-                    //continue;
+                else if (response < 0) {
+                  _packet.unRef();
                     return response;
+                }
             }
 
             if (convert && _use_hw) {
@@ -768,8 +1046,6 @@ int AV::VideoDecoder::nextFrame(bool convert)
             _packet.unRef();
             return response;
         }
-        else
-        return res;
     }
     return res;
 }

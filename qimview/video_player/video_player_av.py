@@ -10,7 +10,7 @@ if os.name == 'nt' and os.path.isdir("c:\\ffmpeg\\bin"):
 
 from qimview.video_player.video_frame import FrameType
 
-from qimview.utils.qt_imports                          import QtWidgets, QtCore, QtGui
+from qimview.utils.qt_imports                          import QtWidgets, QtCore, QtGui, QtMultimedia
 from qimview.image_viewers.gl_image_viewer_shaders     import GLImageViewerShaders
 from qimview.utils.viewer_image                        import ViewerImage, ImageFormat
 from qimview.video_player.video_scheduler              import VideoScheduler
@@ -91,12 +91,47 @@ class VideoPlayerAV(VideoPlayerBase):
         self.event_recorder = None
         self._use_decode_video_py : bool = use_decode_video_py
         self._codec : str = codec
+        self._audio_enabled = use_decode_video_py
+        self._audio_available = False
+        self._audio_sink = None
+        self._audio_output_device = None
+        self._audio_sink_checked = False
+        self._audio_pending = b""
+        self._audio_muted = False
+        self._audio_timer = QtCore.QTimer(self)
+        self._audio_timer.setInterval(10)
+        self._audio_timer.timeout.connect(self._pump_audio)
 
         # Key event class
         self._key_events   : VideoPlayerKeyEvents   = VideoPlayerKeyEvents(self)
 
+        self._audio_mute_button = QtWidgets.QToolButton(self)
+        self._audio_mute_button.setCheckable(True)
+        self._audio_mute_button.setToolTip("Mute audio")
+        self._audio_mute_button.setAccessibleName("Mute audio")
+        self._audio_mute_button.setIcon(
+            self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MediaVolume)
+        )
+        self._audio_mute_button.clicked.connect(self._toggle_audio_mute)
+        self._audio_volume_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, self)
+        self._audio_volume_slider.setRange(0, 100)
+        self._audio_volume_slider.setValue(70)
+        self._audio_volume_slider.setMaximumWidth(90)
+        self._audio_volume_slider.setToolTip("Audio volume")
+        self._audio_volume_slider.setAccessibleName("Audio volume")
+        self._audio_volume_slider.valueChanged.connect(self._set_audio_volume)
+        self._audio_mute_button.setVisible(False)
+        self._audio_volume_slider.setVisible(False)
+        self._hor_layout.insertWidget(2, self._audio_mute_button)
+        self._hor_layout.insertWidget(3, self._audio_volume_slider)
+        self.playback_speed_gui.setToolTip(
+            "Audio is available at normal (1x) playback speed"
+        )
+
         self.widget.add_help_tab('VideoPlayer keys',  self._key_events.markdown_help())
         self.widget.add_help_links(self._key_events.help_links())
+
+        self._install_controls_overlay()
 
         # is show required here?
         self.show()
@@ -110,7 +145,9 @@ class VideoPlayerAV(VideoPlayerBase):
         self.loop_end_time    : float = -1 # -1 means end of video
         self._skipped : int = 0
         if use_decode_video_py:
-            self._frame_provider : VideoFrameProviderType = VideoFrameProviderCpp()
+            self._frame_provider : VideoFrameProviderType = VideoFrameProviderCpp(
+                audio_enabled=self._audio_enabled
+            )
         else:
             self._frame_provider : VideoFrameProviderType = VideoFrameProvider()
         self._displayed_pts : int = -1
@@ -130,6 +167,197 @@ class VideoPlayerAV(VideoPlayerBase):
         self._compare_idx         : int                 = 0 # index of the video to compare within the _compare_players list
         self._compare_timeshift   : list[float]         = [] # time shift for each comparing player
         self.widget.image_ref_name = f"Video {self._compare_idx+1}"
+
+    def _install_controls_overlay(self) -> None:
+        self.vertical_layout.removeWidget(self.filters_widget)
+        self.vertical_layout.removeItem(self._hor_layout)
+        self._hor_layout.setContentsMargins(0, 0, 0, 0)
+        self._hor_layout.setSpacing(6)
+
+        self._filter_controls_overlay = self.filters_widget
+        self._filter_controls_overlay.setParent(self.widget)
+        self._filter_controls_overlay.setObjectName("videoFilterControls")
+
+        self._controls_overlay = QtWidgets.QFrame(self.widget)
+        self._controls_overlay.setObjectName("videoPlaybackControls")
+        overlay_style = (
+            "QWidget#videoFilterControls, QFrame#videoPlaybackControls {"
+            "background-color: rgba(16, 20, 26, 210);"
+            "color: #f5f7fa;"
+            "border: 1px solid rgba(255, 255, 255, 48);"
+            "border-radius: 6px;"
+            "}"
+            "QWidget#videoFilterControls QLabel, QFrame#videoPlaybackControls QLabel {"
+            "color: #f5f7fa; background: transparent; border: none;"
+            "}"
+            "QWidget#videoFilterControls QSlider, QFrame#videoPlaybackControls QSlider {"
+            "background: transparent;"
+            "}"
+            "QWidget#videoFilterControls QSlider::groove:horizontal, "
+            "QFrame#videoPlaybackControls QSlider::groove:horizontal {"
+            "height: 4px; background: rgba(255, 255, 255, 72); border: none; "
+            "border-radius: 2px;"
+            "}"
+            "QWidget#videoFilterControls QSlider::sub-page:horizontal, "
+            "QFrame#videoPlaybackControls QSlider::sub-page:horizontal {"
+            "background: #83c9ff; border-radius: 2px;"
+            "}"
+            "QWidget#videoFilterControls QSlider::handle:horizontal, "
+            "QFrame#videoPlaybackControls QSlider::handle:horizontal {"
+            "width: 12px; height: 12px; margin: -5px 0; border-radius: 6px; "
+            "background: #f5f7fa; border: 1px solid #546171;"
+            "}"
+            "QFrame#videoPlaybackControls QPushButton, "
+            "QFrame#videoPlaybackControls QToolButton {"
+            "color: #f5f7fa; background: rgba(255, 255, 255, 24); "
+            "border: 1px solid rgba(255, 255, 255, 64); border-radius: 4px; "
+            "min-width: 28px; min-height: 28px;"
+            "}"
+            "QFrame#videoPlaybackControls QPushButton:hover, "
+            "QFrame#videoPlaybackControls QToolButton:hover {"
+            "background: rgba(255, 255, 255, 48);"
+            "}"
+            "QFrame#videoPlaybackControls QToolButton:checked {"
+            "background: rgba(131, 201, 255, 72);"
+            "}"
+        )
+        self._filter_controls_overlay.setStyleSheet(overlay_style)
+        self._controls_overlay.setStyleSheet(overlay_style)
+        controls_layout = QtWidgets.QHBoxLayout(self._controls_overlay)
+        controls_layout.setContentsMargins(8, 4, 8, 4)
+        controls_layout.addLayout(self._hor_layout)
+
+        self.widget.installEventFilter(self)
+        self._controls_overlay.show()
+        self._position_controls_overlay()
+
+    def _position_controls_overlay(self) -> None:
+        margin = 8
+        overlay_width = max(0, self.widget.width() - 2 * margin)
+        filter_height = self._filter_controls_overlay.sizeHint().height()
+        self._filter_controls_overlay.setGeometry(
+            margin, margin, overlay_width, filter_height
+        )
+
+        overlay_height = self._controls_overlay.sizeHint().height()
+        overlay_y = max(margin, self.widget.height() - overlay_height - margin)
+        self._controls_overlay.setGeometry(
+            margin, overlay_y, overlay_width, overlay_height
+        )
+        self._filter_controls_overlay.raise_()
+        self._controls_overlay.raise_()
+
+    def eventFilter(self, watched, event):
+        if watched is self.widget and event.type() == QtCore.QEvent.Type.Resize:
+            self._position_controls_overlay()
+        return super().eventFilter(watched, event)
+
+    def set_audio_enabled(self, enabled: bool) -> None:
+        self._audio_enabled = bool(enabled and self._use_decode_video_py)
+        visible = self._audio_enabled and self._audio_available
+        self._audio_mute_button.setVisible(visible)
+        self._audio_volume_slider.setVisible(visible)
+        if self._use_decode_video_py:
+            self._frame_provider.set_audio_enabled(self._audio_enabled)
+        if not self._audio_enabled:
+            self._stop_audio()
+
+    def _ensure_audio_sink(self) -> bool:
+        if self._audio_sink is not None:
+            return True
+        if self._audio_sink_checked or not self._audio_enabled or not self._audio_available:
+            return False
+        self._audio_sink_checked = True
+
+        device = QtMultimedia.QMediaDevices.defaultAudioOutput()
+        if device.isNull():
+            print_warning("No default audio output device is available")
+            return False
+
+        audio_format = QtMultimedia.QAudioFormat()
+        audio_format.setSampleRate(self._frame_provider.audio_sample_rate)
+        audio_format.setChannelCount(self._frame_provider.audio_channels)
+        audio_format.setSampleFormat(QtMultimedia.QAudioFormat.SampleFormat.Int16)
+        if not device.isFormatSupported(audio_format):
+            print_warning("The default audio device does not support decoded PCM format")
+            return False
+
+        self._audio_sink = QtMultimedia.QAudioSink(device, audio_format, self)
+        self._audio_sink.setVolume(
+            0.0 if self._audio_muted else self._audio_volume_slider.value() / 100
+        )
+        return True
+
+    def _set_audio_volume(self, value: int) -> None:
+        if self._audio_sink is not None:
+            self._audio_sink.setVolume(value / 100)
+
+    def _toggle_audio_mute(self, muted: bool) -> None:
+        self._audio_muted = muted
+        self._audio_mute_button.setToolTip("Unmute audio" if muted else "Mute audio")
+        icon = (
+            QtWidgets.QStyle.StandardPixmap.SP_MediaVolumeMuted
+            if muted
+            else QtWidgets.QStyle.StandardPixmap.SP_MediaVolume
+        )
+        self._audio_mute_button.setIcon(self.style().standardIcon(icon))
+        if self._audio_sink is not None:
+            self._audio_sink.setVolume(0.0 if muted else self._audio_volume_slider.value() / 100)
+
+    def _start_audio(self) -> None:
+        if not self._audio_enabled or abs(self._scheduler._playback_speed - 1.0) > 0.001:
+            return
+        if not self._ensure_audio_sink():
+            return
+        self._frame_provider.set_audio_position(max(0.0, self.play_position))
+        self._audio_pending = b""
+        if self._audio_sink.state() == QtMultimedia.QAudio.State.StoppedState:
+            self._audio_output_device = self._audio_sink.start()
+        self._audio_timer.start()
+
+    def _restart_audio_sink(self) -> None:
+        should_restart = self._scheduler.is_running and self._audio_enabled
+        if not should_restart:
+            return
+        self._stop_audio()
+        QtCore.QTimer.singleShot(0, self._start_audio)
+
+    def _stop_audio(self) -> None:
+        self._audio_timer.stop()
+        self._audio_pending = b""
+        self._audio_output_device = None
+        if (
+            self._audio_sink is not None
+            and self._audio_sink.state() != QtMultimedia.QAudio.State.StoppedState
+        ):
+            self._audio_sink.stop()
+        if self._audio_sink is not None:
+            self._audio_sink.deleteLater()
+            self._audio_sink = None
+            self._audio_sink_checked = False
+
+    def _pump_audio(self) -> None:
+        if not self._audio_enabled or not self._scheduler.is_running or self._audio_sink is None:
+            self._audio_timer.stop()
+            return
+        if self._audio_sink.state() == QtMultimedia.QAudio.State.StoppedState:
+            self._audio_output_device = self._audio_sink.start()
+        if self._audio_output_device is None:
+            return
+
+        if self._audio_pending:
+            written = self._audio_output_device.write(self._audio_pending)
+            if written > 0:
+                self._audio_pending = self._audio_pending[written:]
+            return
+
+        bytes_free = self._audio_sink.bytesFree()
+        if bytes_free <= 0:
+            return
+        data = self._frame_provider.read_audio_data(min(bytes_free, 16 * 1024))
+        if data:
+            written = self._audio_output_device.write(data)
+            self._audio_pending = data[written:] if written > 0 else data
 
     @property
     def scheduler(self) -> VideoScheduler:
@@ -157,11 +385,14 @@ class VideoPlayerAV(VideoPlayerBase):
                 return int(self._container.get_codec_ctx().get().gop_size)
 
     def empty_compare(self):
+        for player in self._compare_players:
+            player.set_audio_enabled(True)
         self._compare_players = []
         
     def compare(self, player):
         self._compare_players.append(player)
         self._compare_timeshift.append(0)
+        player.set_audio_enabled(False)
         print(f"{self._compare_players=} {self._compare_timeshift=}")
 
     def changeComparisonRef(self):
@@ -200,6 +431,9 @@ class VideoPlayerAV(VideoPlayerBase):
             self._filename = filename
             self._video_stream_number = 0
         self._basename = os.path.basename(self._filename)
+        self._audio_available = False
+        self._audio_mute_button.hide()
+        self._audio_volume_slider.hide()
 
         self._initialized = False
         # Reset textures if used
@@ -210,6 +444,8 @@ class VideoPlayerAV(VideoPlayerBase):
     def set_pause(self):
         """ Method called from scheduler """
         self._frame_provider.playing = False
+        if self._audio_enabled:
+            self._stop_audio()
         if self.viewer_class is GLImageViewerShaders:
             self.widget.resetTextureBuffers()
 
@@ -217,11 +453,13 @@ class VideoPlayerAV(VideoPlayerBase):
         """ Method called from video player """
         self._was_active = self._scheduler.is_running
         self._scheduler.pause()
+        self._stop_audio()
     
     def set_play(self):
         """ Method called from scheduler """
         self._frame_provider.playing = True
         self._start_video_time = self._frame_provider.get_time()
+        self._start_audio()
         print(f"set_play _start_video_time = {self._start_video_time:0.3f}")
 
     def reset_play(self):
@@ -274,6 +512,9 @@ class VideoPlayerAV(VideoPlayerBase):
             self._frame_provider.frame_buffer.reset()
         self._frame_provider.set_time(self.play_position, exact=exact)
         self._start_video_time = self.play_position
+        if self._audio_enabled:
+            self._frame_provider.set_audio_position(max(0.0, self.play_position))
+            self._restart_audio_sink()
         for idx, p in enumerate(self._compare_players):
             p.play_position = self.play_position + self._compare_timeshift[idx]
             p.set_play_position(recursive=False, exact=exact)
@@ -292,6 +533,10 @@ class VideoPlayerAV(VideoPlayerBase):
     def speed_value_changed(self):
         # print(f"{self._name} New speed value {self.playback_speed.float}")
         self._scheduler.set_playback_speed(pow(2,self.playback_speed.float))
+        if abs(self._scheduler._playback_speed - 1.0) > 0.001:
+            self._stop_audio()
+        elif self._scheduler.is_running:
+            self._start_audio()
 
     def update_position(self, precision=0.1, recursive=True, force=False) -> bool:
         # print(f"{self._name} update_position({precision=}, {recursive=} {force=})")
@@ -349,6 +594,7 @@ class VideoPlayerAV(VideoPlayerBase):
         self.widget.image_id += 1
 
     def closeEvent(self, event):
+        self._stop_audio()
         # Save event list
         if self.event_recorder is not None:
             self.event_recorder.save_screen(self.widget)
@@ -433,10 +679,20 @@ class VideoPlayerAV(VideoPlayerBase):
             self._container = decode_lib.VideoDecoder(VideoConfig.framebuffer_max_size)
             self._container.open(self._filename, device_type, self._video_stream_number,
                                  num_threads=VideoConfig.decoder_thread_count,
-                                 thread_type=VideoConfig.decoder_thread_type)
+                                 thread_type=VideoConfig.decoder_thread_type,
+                                 enable_audio=self._audio_enabled)
         else:
             self._container = av.open(self._filename)
         self._frame_provider.set_input_container(self._container, self._video_stream_number)
+        self._audio_available = (
+            self._audio_enabled
+            and self._use_decode_video_py
+            and self._frame_provider.has_audio
+        )
+        self._audio_mute_button.setVisible(self._audio_available)
+        self._audio_volume_slider.setVisible(self._audio_available)
+        if self._audio_available:
+            self._ensure_audio_sink()
 
         print_log(f"duration = {self._frame_provider._duration} seconds")
         slider_single_step = int(self._frame_provider._ticks_per_frame*
@@ -553,6 +809,7 @@ def main():
 
     main_window.move(10,10)
     main_window.setMinimumHeight(100)
+    main_window.setMinimumWidth(100)
     main_window.show()
 
     # First display compared videos
@@ -569,7 +826,7 @@ def main():
     players[0].set_name('player0')
     players[0].init_and_display()
     
-    main_window.resize(main_window.width(), 800)
+    main_window.resize(800, 800)
 
     app.exec()
     # process(args.input_video, width, height)

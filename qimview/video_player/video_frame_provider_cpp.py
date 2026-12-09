@@ -11,9 +11,10 @@ import decode_video_py as decode_lib
 from qimview.video_player.video_frame_provider_base import VideoFrameProviderBase
 
 class VideoFrameProviderCpp(VideoFrameProviderBase[decode_lib.Frame, decode_lib.VideoDecoder]):
-    def __init__(self):
+    def __init__(self, audio_enabled: bool = True):
         super().__protocol_init__()
         self._name : str = 'VideoFrameProviderCpp'
+        self._audio_enabled = audio_enabled
 
     @property
     def frame_duration(self) -> float:
@@ -53,5 +54,37 @@ class VideoFrameProviderCpp(VideoFrameProviderBase[decode_lib.Frame, decode_lib.
         
     def seek_position(self, time_pos: float) -> bool:
         seek_ok = self._container.seek(int(time_pos/self._time_base+0.5))  #, backward=True)
+        if seek_ok and self._container.hasAudio():
+            self._container.setAudioPosition(time_pos)
         print(f"{self._name}.seek_position({time_pos=}) --> {seek_ok=}")
         return seek_ok
+
+    @property
+    def has_audio(self) -> bool:
+        return self._container is not None and self._container.hasAudio()
+
+    @property
+    def audio_sample_rate(self) -> int:
+        return self._container.audioSampleRate() if self.has_audio else 0
+
+    @property
+    def audio_channels(self) -> int:
+        return self._container.audioChannels() if self.has_audio else 0
+
+    def set_audio_enabled(self, enabled: bool) -> None:
+        self._audio_enabled = enabled
+        if self._container is not None:
+            self._container.setAudioEnabled(enabled)
+
+    def set_audio_position(self, time_pos: float) -> None:
+        if self.has_audio:
+            self._container.setAudioPosition(time_pos)
+
+    def clear_audio_data(self) -> None:
+        if self.has_audio:
+            self._container.clearAudioData()
+
+    def read_audio_data(self, max_bytes: int) -> bytes:
+        if not self.has_audio:
+            return b""
+        return self._container.readAudioData(max_bytes)

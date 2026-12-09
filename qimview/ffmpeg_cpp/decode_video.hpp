@@ -11,6 +11,7 @@ extern "C" {
 #include <libavutil/avassert.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/pixfmt.h>
+#include <libswresample/swresample.h>
 }
 
 #ifdef __APPLE__
@@ -25,6 +26,11 @@ extern "C" {
 #include <tuple>
 #include <array>
 #include <utility>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <vector>
+#include <atomic>
 
 namespace py = pybind11;
 
@@ -74,6 +80,7 @@ namespace AV
     void findStreamInfo();
     int findBestVideoStream(const AVCodec** codec);
     int readVideoFrame(AVPacket* pkt, int video_stream_index);
+    int readPacket(AVPacket* pkt);
   private:
     AVFormatContext* _format_ctx;
     bool             _file_opened;
@@ -239,8 +246,18 @@ namespace AV {
     VideoDecoder( const int nb_frames = 8): 
       _stream_index(-1), 
       _video_stream_index(-1),
+      _audio_stream_index(-1),
       _framenum(0),
-      _current_frame_idx(0) 
+      _current_frame_idx(0),
+      _audio_frame(nullptr),
+      _swr_ctx(nullptr),
+      _audio_enabled(false),
+      _has_audio(false),
+      _audio_sample_rate(48000),
+      _audio_channels(2),
+      _audio_next_sample(0),
+      _audio_discard_before_sample(0),
+      _audio_queue_bytes(0)
     /*
       VideoDecoder constructor
       Its hold a given number of pre-allocated frames, used like a circular buffer
@@ -258,12 +275,17 @@ namespace AV {
     ~VideoDecoder()
     {
         _delete_frames();
+      if (_audio_frame != nullptr)
+        av_frame_free(&_audio_frame);
+      if (_swr_ctx != nullptr)
+        swr_free(&_swr_ctx);
     }
 
     bool check_hw_device(const char* device_type_name, const AVCodec *codec);
     bool open(  const char* filename, const char* device_type_name = nullptr, 
                 const int& video_stream_index=-1, const int& num_threads = 4,
-                const std::string&  thread_type = "FRAME");
+                const std::string&  thread_type = "FRAME",
+                bool enable_audio = true);
     bool seek(int64_t timestamp);
     bool seek_file(int64_t timestamp);
     int  nextFrame(bool convert=true);
@@ -285,6 +307,14 @@ namespace AV {
     }
 
     bool useHw() const { return this->_use_hw; }
+    bool hasAudio() const { return _has_audio; }
+    bool audioEnabled() const { return _audio_enabled; }
+    void setAudioEnabled(bool enabled);
+    void setAudioPosition(double seconds);
+    void clearAudioData();
+    py::bytes readAudioData(int max_bytes);
+    int audioSampleRate() const { return _audio_sample_rate; }
+    int audioChannels() const { return _audio_channels; }
 
     // TODO: check if we can avoid hw_pix_fmt to be static!
     static AVPixelFormat hw_pix_fmt;
@@ -295,11 +325,20 @@ namespace AV {
     }
 
   private:
+    struct AudioChunk
+    {
+      std::vector<uint8_t> data;
+      int64_t start_sample;
+      size_t offset_bytes;
+    };
+
     std::string       _filename;
     AV::FormatContext _format_ctx;
     AV::CodecContext  _codec_ctx;
+    AV::CodecContext  _audio_codec_ctx;
     int               _video_stream_index; // Index among videos streams
     int               _stream_index;       // Index of the video stream among all streams
+    int               _audio_stream_index;
     // Use an array of frames to feed the Frame Buffer without memory overlap issues
     int               _nb_frames;
     std::vector<AV::Frame*> _frames;
@@ -309,6 +348,23 @@ namespace AV {
     AV::Packet        _packet;
     int               _framenum;
     AV::Frame*        _current_frame;
+    AVFrame*          _audio_frame;
+    SwrContext*       _swr_ctx;
+    std::atomic<bool> _audio_enabled;
+    bool              _has_audio;
+    int               _audio_sample_rate;
+    int               _audio_channels;
+    AVRational        _audio_time_base{0, 1};
+    int64_t           _audio_next_sample;
+    int64_t           _audio_discard_before_sample;
+    size_t            _audio_queue_bytes;
+    std::deque<AudioChunk> _audio_queue;
+    std::mutex        _audio_mutex;
+    const size_t      _max_audio_queue_bytes = 768000;
+
+    void _decodeAudioPacket(const AVPacket* packet);
+    void _queueAudioFrame(int64_t fallback_pts);
+    void _clearAudioQueue();
 
     void _init_frames(const int nb_frames)
     {
