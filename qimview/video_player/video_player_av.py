@@ -809,6 +809,7 @@ def main():
 
     main_window.move(10,10)
     main_window.setMinimumHeight(100)
+    main_window.setMinimumWidth(100)
     main_window.show()
 
     # First display compared videos
@@ -825,7 +826,7 @@ def main():
     players[0].set_name('player0')
     players[0].init_and_display()
     
-    main_window.resize(main_window.width(), 800)
+    main_window.resize(800, 800)
 
     app.exec()
     # process(args.input_video, width, height)
