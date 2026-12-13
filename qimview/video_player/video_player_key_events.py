@@ -44,7 +44,7 @@ class VideoPlayerKeyEvents:
 
         self._help_tabs  : List[Tuple[str,str]] = []
         self._help_links : str = ''
-        self._debug : bool = False
+        self._debug : bool = True
 
     def _get_markdown_help(self) -> str:
         res = ''
