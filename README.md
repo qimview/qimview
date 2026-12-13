@@ -12,7 +12,7 @@ Main features are:
   * display cursor and image information
   * display histogram
 * **multiple image viewer** to compare a set of images
-* **video viewer** is experimental and based on python vlc binding
+* **video player** with multiple video comparison and synchronization
 * image **filters** can be applied:
   * black/white level
   * saturation
