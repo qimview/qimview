@@ -58,6 +58,8 @@ class VideoPlayerBase(QtWidgets.QWidget):
         self.filter_params_gui.add_whitepoint(filters_layout, self.update_image_intensity_event)
         # Gamma adjustment
         self.filter_params_gui.add_gamma(filters_layout, self.update_image_intensity_event)
+        if self.viewer_class is GLImageViewerShaders:
+            self.filter_params_gui.add_sharpness(filters_layout, self.update_image_intensity_event)
         # G_R adjustment
         self.filter_params_gui.add_g_r(filters_layout, self.update_image_intensity_event)
         # G_B adjustment

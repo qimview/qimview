@@ -1,0 +1,178 @@
+import sys
+import unittest
+
+import numpy as np
+from OpenGL import GL as gl
+from OpenGL.GL import shaders
+from PySide6 import QtGui, QtWidgets
+
+from qimview.image_viewers.gl_shader_sources import ShaderSources
+from qimview.image_viewers.image_filter_parameters import ImageFilterParameters
+from qimview.image_viewers.image_filter_parameters_gui import ImageFilterParametersGui
+
+
+def render_shader(fragment, image, strength, reference=None, difference=False, cursor=1.0):
+    height, width = image.shape
+    vertex = """
+        #version 330 core
+        out vec2 UV;
+        void main() {
+            vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+            UV = pos;
+            gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
+        }
+    """
+    program = shaders.compileProgram(
+        shaders.compileShader(vertex, gl.GL_VERTEX_SHADER),
+        shaders.compileShader(fragment, gl.GL_FRAGMENT_SHADER),
+        validate=False,
+    )
+    gl.glUseProgram(program)
+    vao = gl.glGenVertexArrays(1)
+    gl.glBindVertexArray(vao)
+    textures = []
+
+    def texture(data, unit):
+        data = np.ascontiguousarray(data, dtype=np.float32)
+        tex = gl.glGenTextures(1)
+        textures.append(tex)
+        gl.glActiveTexture(gl.GL_TEXTURE0 + unit)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, tex)
+        gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
+        gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
+        gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA32F, data.shape[1], data.shape[0],
+                        0, gl.GL_RGBA, gl.GL_FLOAT, data)
+
+    def rgba(values):
+        return np.repeat(values[:, :, None], 4, axis=2)
+
+    def uniform(name, value):
+        location = gl.glGetUniformLocation(program, name)
+        if isinstance(value, int):
+            gl.glUniform1i(location, value)
+        else:
+            gl.glUniform1f(location, value)
+
+    texture(rgba(image), 0)
+    texture(rgba(np.full_like(image, 0.5)), 1)
+    ref = image if reference is None else reference
+    texture(rgba(ref), 2)
+    for name, value in {
+        "backgroundTexture": 0, "YTex": 0, "UTex": 1, "VTex": 1, "UVTex": 1,
+        "YTex2": 2, "UTex2": 1, "VTex2": 1, "UVTex2": 1,
+        "sharpness": float(strength), "texel_width": 1.0 / width,
+        "texel_height": 1.0 / height, "ref_texel_width": 1.0 / ref.shape[1],
+        "ref_texel_height": 1.0 / ref.shape[0], "texture_scale": 1.0,
+        "max_value": 1.0, "max_type": 1.0, "black_level": 0.0,
+        "white_level": 1.0, "g_r_coeff": 1.0, "g_b_coeff": 1.0, "gamma": 1.0,
+        "difference_scaling": 1.0 if difference else -1.0,
+        "overlap_mode": 0, "cursor_x": float(cursor), "cursor_y": float(cursor),
+    }.items():
+        uniform(name, value)
+
+    output = gl.glGenTextures(1)
+    gl.glActiveTexture(gl.GL_TEXTURE3)
+    gl.glBindTexture(gl.GL_TEXTURE_2D, output)
+    gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA32F, width, height, 0,
+                    gl.GL_RGBA, gl.GL_FLOAT, None)
+    framebuffer = gl.glGenFramebuffers(1)
+    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, framebuffer)
+    gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0,
+                              gl.GL_TEXTURE_2D, output, 0)
+    assert gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
+    gl.glViewport(0, 0, width, height)
+    gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
+    result = np.empty((height, width, 4), dtype=np.float32)
+    gl.glReadPixels(0, 0, width, height, gl.GL_RGBA, gl.GL_FLOAT, result)
+    gl.glDeleteFramebuffers(1, [framebuffer])
+    gl.glDeleteTextures(textures + [output])
+    gl.glDeleteVertexArrays(1, [vao])
+    gl.glDeleteProgram(program)
+    return result[:, :, :3]
+
+
+class ShaderSharpenTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform == "darwin":
+            raise unittest.SkipTest("These rendering tests require GLSL 3.30")
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        surface_format = QtGui.QSurfaceFormat()
+        surface_format.setVersion(3, 3)
+        surface_format.setProfile(QtGui.QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+        cls.context = QtGui.QOpenGLContext()
+        cls.context.setFormat(surface_format)
+        if not cls.context.create():
+            raise unittest.SkipTest("OpenGL context unavailable")
+        cls.surface = QtGui.QOffscreenSurface()
+        cls.surface.setFormat(cls.context.format())
+        cls.surface.create()
+        if not cls.surface.isValid() or not cls.context.makeCurrent(cls.surface):
+            raise unittest.SkipTest("OpenGL offscreen surface unavailable")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.context.doneCurrent()
+
+    def test_sharpen_source_pixels(self):
+        fragments = (ShaderSources.fragmentShader_RGB, ShaderSources.fragmentShader_YUV420,
+                     ShaderSources.fragmentShader_YUV420_interlaced)
+        image = np.array([[0.2, 0.3, 0.4], [0.3, 0.6, 0.4], [0.4, 0.4, 0.5]], dtype=np.float32)
+        padded = np.pad(image, 1, mode="edge")
+        neighbors = (padded[1:-1, :-2] + padded[1:-1, 2:] + padded[:-2, 1:-1] + padded[2:, 1:-1]) / 4
+        for fragment in fragments:
+            with self.subTest(fragment=fragments.index(fragment)):
+                baseline = render_shader(fragment, image, 0.0)
+                actual = render_shader(fragment, image, 0.5)
+                scale = 1.0 if fragment == ShaderSources.fragmentShader_RGB else 1.1643
+                expected_baseline = image if scale == 1.0 else scale * (image - 0.0625)
+                np.testing.assert_allclose(baseline, np.repeat(expected_baseline[:, :, None], 3, axis=2), atol=1e-5)
+                expected_delta = 0.5 * (image - neighbors) * scale
+                np.testing.assert_allclose(actual - baseline, np.repeat(expected_delta[:, :, None], 3, axis=2), atol=1e-5)
+                flat = np.full((3, 3), 0.4, dtype=np.float32)
+                np.testing.assert_allclose(render_shader(fragment, flat, 2.0), render_shader(fragment, flat, 0.0), atol=1e-6)
+
+    def test_comparison_sharpens_sources_but_not_differences(self):
+        fragments = (ShaderSources.fragmentShader_YUV420_twotex,
+                     ShaderSources.fragmentShader_YUV420_interlaced_twotex)
+        image = np.full((3, 3), 0.4, dtype=np.float32)
+        image[1, 1] = 0.6
+        reference = np.full((3, 3), 0.4, dtype=np.float32)
+        reference[1, 1] = 0.5
+        for fragment in fragments:
+            with self.subTest(fragment=fragments.index(fragment)):
+                baseline = render_shader(fragment, image, 0.0, reference)
+                sharpened = render_shader(fragment, image, 1.0, reference)
+                self.assertGreater(sharpened[1, 1, 0], baseline[1, 1, 0])
+                baseline_ref = render_shader(fragment, image, 0.0, reference, cursor=0.0)
+                sharpened_ref = render_shader(fragment, image, 1.0, reference, cursor=0.0)
+                self.assertGreater(sharpened_ref[1, 1, 0], baseline_ref[1, 1, 0])
+                baseline_diff = render_shader(fragment, image, 0.0, reference, difference=True)
+                sharpened_diff = render_shader(fragment, image, 1.0, reference, difference=True)
+                np.testing.assert_allclose(sharpened_diff, baseline_diff, atol=1e-6)
+
+                larger_ref = np.full((5, 5), 0.2, dtype=np.float32)
+                larger_ref[1:4, 1:4] = 0.45
+                larger_ref[2, 2] = 0.55
+                baseline_ref = render_shader(fragment, image, 0.0, larger_ref, cursor=0.0)
+                sharpened_ref = render_shader(fragment, image, 1.0, larger_ref, cursor=0.0)
+                self.assertAlmostEqual(sharpened_ref[1, 1, 0] - baseline_ref[1, 1, 0], 0.1 * 1.1643, places=5)
+
+    def test_sharpness_control_and_reset(self):
+        params = ImageFilterParameters()
+        target = ImageFilterParameters()
+        gui = ImageFilterParametersGui(params)
+        layout = QtWidgets.QHBoxLayout()
+        changes = []
+        gui.add_sharpness(layout, lambda: changes.append(params.sharpness.float))
+        self.assertEqual(params.sharpness.float, 0.0)
+        gui.sharpness_gui.setValue(75)
+        target.copy_from(params)
+        self.assertEqual(changes, [0.75])
+        self.assertEqual(target.sharpness.float, 0.75)
+        gui.reset_all()
+        self.assertEqual(params.sharpness.float, 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -370,7 +370,7 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
                 program = self.program_NV12_iosurface_twotex if twotex else self.program_NV12_iosurface
             else:
                 if self._image.channels in ImageFormat.CH_RAWFORMATS():
-                    self.program = self.program_RAW
+                    program = self.program_RAW
                 elif self._image.channels == ImageFormat.CH_YUV420:
                     if self.texture.interlaced_uv:
                         program = self.program_YUV420_interlaced_twotex if twotex else self.program_YUV420_interlaced
@@ -387,6 +387,7 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
         else:
             _max_type  = np.iinfo(self._image.dtype).max
             _max_value = (1 << self._image.precision) - 1
+        ref_shape = (self.texture_ref.height, self.texture_ref.width) if twotex else self._image.shape
         self._shader_filter_params.params = ShaderFilterParams(
             white_level = self.filter_params.white_level.float,
             black_level = self.filter_params.black_level.float,
@@ -394,7 +395,12 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
             g_b_coeff   = self.filter_params.g_b.float,
             max_value   = _max_value,
             max_type    = _max_type,
-            gamma       = self.filter_params.gamma.float)
+            gamma       = self.filter_params.gamma.float,
+            sharpness   = self.filter_params.sharpness.float,
+            texel_width = 1.0 / self._image.shape[1],
+            texel_height = 1.0 / self._image.shape[0],
+            ref_texel_width = 1.0 / ref_shape[1],
+            ref_texel_height = 1.0 / ref_shape[0])
 
         # Avoid calling each time glGet{Attrib,Uniform}Location()
         self.setShaderProgram(program, twotex)

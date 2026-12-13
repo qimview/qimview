@@ -36,6 +36,11 @@ class ShaderFilterParams:
     # maximal value based on image type (uint8, etc...)
     max_type: float
     gamma: float
+    sharpness: float
+    texel_width: float
+    texel_height: float
+    ref_texel_width: float
+    ref_texel_height: float
     
     @staticmethod
     def DeclareInShader() -> str:
@@ -99,6 +104,38 @@ class ShaderSources:
      {ShaderFilterParams.DeclareInShader()}
     """
 
+    fragmentShader_sharpen = f"""
+        vec4 sharpen_sample(sampler2D image, vec2 coord, vec2 step_size)
+        {{
+            vec4 center = {TEXTURE}(image, coord);
+            if (sharpness == 0.0)
+                return center;
+            vec2 lo = step_size * 0.5;
+            vec2 hi = vec2(1.0) - lo;
+            vec4 neighbors = {TEXTURE}(image, clamp(coord + vec2(step_size.x, 0.0), lo, hi))
+                           + {TEXTURE}(image, clamp(coord - vec2(step_size.x, 0.0), lo, hi))
+                           + {TEXTURE}(image, clamp(coord + vec2(0.0, step_size.y), lo, hi))
+                           + {TEXTURE}(image, clamp(coord - vec2(0.0, step_size.y), lo, hi));
+            return center + sharpness * (center - neighbors * 0.25);
+        }}
+    """
+
+    fragmentShader_sharpen_rect = """
+        float sharpen_luma_rect(sampler2DRect image, vec2 coord, vec2 resolution)
+        {
+            float center = texture2DRect(image, coord).r;
+            if (sharpness == 0.0)
+                return center;
+            vec2 lo = vec2(0.5);
+            vec2 hi = resolution - lo;
+            float neighbors = texture2DRect(image, clamp(coord + vec2(1.0, 0.0), lo, hi)).r
+                            + texture2DRect(image, clamp(coord - vec2(1.0, 0.0), lo, hi)).r
+                            + texture2DRect(image, clamp(coord + vec2(0.0, 1.0), lo, hi)).r
+                            + texture2DRect(image, clamp(coord - vec2(0.0, 1.0), lo, hi)).r;
+            return center + sharpness * (center - neighbors * 0.25);
+        }
+    """
+
     fragmentShader_yuv2rgb = """
           vec3 yuv2rgb(const vec3 yuv)
           {
@@ -135,10 +172,11 @@ class ShaderSources:
     
         {fragmentShader_apply_filters}
         {fragmentShader_yuv2rgb}
+        {fragmentShader_sharpen}
 
         void main() {{
           {DECLARE_LOCAL_COLOUR}
-          colour = {TEXTURE}(backgroundTexture, UV).rgb;
+          colour = sharpen_sample(backgroundTexture, UV, vec2(texel_width, texel_height)).rgb;
           colour = apply_filters(colour,max_value
               , 1 // texture_scale
               , max_type, black_level, g_r_coeff, g_b_coeff, white_level, gamma);
@@ -163,10 +201,11 @@ class ShaderSources:
         
         {fragmentShader_apply_filters}
         {fragmentShader_yuv2rgb}
+        {fragmentShader_sharpen}
 
         void main() {{
           {DECLARE_LOCAL_COLOUR}
-          y = {TEXTURE}(YTex, UV).r*texture_scale;
+          y = sharpen_sample(YTex, UV, vec2(texel_width, texel_height)).r*texture_scale;
           u = {TEXTURE}(UTex, UV).r*texture_scale;
           v = {TEXTURE}(VTex, UV).r*texture_scale;
 
@@ -198,6 +237,7 @@ class ShaderSources:
     
         {fragmentShader_apply_filters}
         {fragmentShader_yuv2rgb}
+        {fragmentShader_sharpen}
 
         void main() {{
           {DECLARE_LOCAL_COLOUR}
@@ -212,17 +252,17 @@ class ShaderSources:
             }} else {{
                 if ((UV.x<(0.5*size+overlap)/width)&&(UV.x>=(overlap)/width)) {{
                     vec2 UV2 = UV-vec2(overlap/width,0);
-                    y = {TEXTURE}(YTex, UV2).r*texture_scale;
+                    y = sharpen_sample(YTex, UV2, vec2(texel_width, texel_height)).r*texture_scale;
                     u = {TEXTURE}(UTex, UV2).r*texture_scale;
                     v = {TEXTURE}(VTex, UV2).r*texture_scale;
                 }} else {{
                     if ((UV.x>=(2.5*size+overlap)/width)&&(UV.x<(3*size-overlap)/width)) {{
                         vec2 UV2 = UV+vec2(overlap/width,0);
-                        y = {TEXTURE}(YTex, UV2).r*texture_scale;
+                        y = sharpen_sample(YTex, UV2, vec2(texel_width, texel_height)).r*texture_scale;
                         u = {TEXTURE}(UTex, UV2).r*texture_scale;
                         v = {TEXTURE}(VTex, UV2).r*texture_scale;
                     }} else {{
-                        y = {TEXTURE}(YTex, UV).r*texture_scale;
+                        y = sharpen_sample(YTex, UV, vec2(texel_width, texel_height)).r*texture_scale;
                         u = {TEXTURE}(UTex, UV).r*texture_scale;
                         v = {TEXTURE}(VTex, UV).r*texture_scale;
                     }}
@@ -241,11 +281,11 @@ class ShaderSources:
             float dy = 0.0;
             if ((UV.x>px+dx)&&(UV.x<px+dx+w)&&(UV.y>py+dy)&&(UV.y<py+dy+h)) {{
                 vec2 UV2 = UV-vec2(dx,dy);
-                y = {TEXTURE}(YTex2, UV2).r*texture_scale;
+                y = sharpen_sample(YTex2, UV2, vec2(ref_texel_width, ref_texel_height)).r*texture_scale;
                 u = {TEXTURE}(UTex2, UV2).r*texture_scale;
                 v = {TEXTURE}(VTex2, UV2).r*texture_scale;
             }} else {{
-                y = {TEXTURE}(YTex, UV).r*texture_scale;
+                y = sharpen_sample(YTex, UV, vec2(texel_width, texel_height)).r*texture_scale;
                 u = {TEXTURE}(UTex, UV).r*texture_scale;
                 v = {TEXTURE}(VTex, UV).r*texture_scale;
             }}
@@ -267,16 +307,17 @@ class ShaderSources:
                     vec3 rgb_diff = min(max((rgb2-rgb1)*difference_scaling+0.5,0),1);
                     colour = apply_filters(rgb_diff,max_value, texture_scale, max_type, black_level, g_r_coeff, g_b_coeff, white_level, gamma);
                 }} else {{
-                    vec3 rgb = yuv2rgb(vec3(y2,u2,v2));
+                    float display_y = sharpen_sample(YTex2, UV, vec2(ref_texel_width, ref_texel_height)).r*texture_scale;
+                    vec3 rgb = yuv2rgb(vec3(display_y,u2,v2));
                     colour = apply_filters(rgb,max_value, texture_scale, max_type, black_level, g_r_coeff, g_b_coeff, white_level, gamma);
                 }}
             }} else {{
                 if (overlap_pos<=overlap_ratio) {{
-                    y = {TEXTURE}(YTex, UV).r*texture_scale;
+                    y = sharpen_sample(YTex, UV, vec2(texel_width, texel_height)).r*texture_scale;
                     u = {TEXTURE}(UTex, UV).r*texture_scale;
                     v = {TEXTURE}(VTex, UV).r*texture_scale;
                 }} else {{
-                    y = {TEXTURE}(YTex2, UV).r*texture_scale;
+                    y = sharpen_sample(YTex2, UV, vec2(ref_texel_width, ref_texel_height)).r*texture_scale;
                     u = {TEXTURE}(UTex2, UV).r*texture_scale;
                     v = {TEXTURE}(VTex2, UV).r*texture_scale;
                 }}
@@ -302,10 +343,11 @@ class ShaderSources:
     
         {fragmentShader_apply_filters}
         {fragmentShader_yuv2rgb}
+        {fragmentShader_sharpen}
 
         void main() {{
           {DECLARE_LOCAL_COLOUR}
-          y  = {TEXTURE}(YTex,  UV).r*texture_scale;
+          y  = sharpen_sample(YTex, UV, vec2(texel_width, texel_height)).r*texture_scale;
           u  = {TEXTURE}(UVTex, UV).r*texture_scale;
           v  = {TEXTURE}(UVTex, UV).g*texture_scale;
 
@@ -336,6 +378,7 @@ class ShaderSources:
     
         {fragmentShader_apply_filters}
         {fragmentShader_yuv2rgb}
+        {fragmentShader_sharpen}
 
         void main() {{
           {DECLARE_LOCAL_COLOUR}
@@ -358,7 +401,8 @@ class ShaderSources:
                 vec3 rgb_diff = min(max((rgb2-rgb1)*difference_scaling+0.5,0),1);
                 colour = apply_filters(rgb_diff,max_value, texture_scale, max_type, black_level, g_r_coeff, g_b_coeff, white_level, gamma);
             }} else {{
-                vec3 rgb = yuv2rgb(vec3(y2,u2,v2));
+                float display_y = sharpen_sample(YTex2, UV, vec2(ref_texel_width, ref_texel_height)).r*texture_scale;
+                vec3 rgb = yuv2rgb(vec3(display_y,u2,v2));
                 colour = apply_filters(rgb,max_value, texture_scale, max_type, black_level, g_r_coeff, g_b_coeff, white_level, gamma);
             }}
           }} else {{
@@ -374,17 +418,17 @@ class ShaderSources:
                 }} else {{
                     if ((UV.x<(0.5*size+overlap)/width)&&(UV.x>=(overlap)/width)) {{
                         vec2 UV2 = UV-vec2(overlap/width,0);
-                        y = {TEXTURE}(YTex, UV2).r*texture_scale;
+                        y = sharpen_sample(YTex, UV2, vec2(texel_width, texel_height)).r*texture_scale;
                         u = {TEXTURE}(UVTex, UV2).r*texture_scale;
                         v = {TEXTURE}(UVTex, UV2).g*texture_scale;
                     }} else {{
                         if ((UV.x>=(2.5*size+overlap)/width)&&(UV.x<(3*size-overlap)/width)) {{
                             vec2 UV2 = UV+vec2(overlap/width,0);
-                            y = {TEXTURE}(YTex, UV2).r*texture_scale;
+                            y = sharpen_sample(YTex, UV2, vec2(texel_width, texel_height)).r*texture_scale;
                             u = {TEXTURE}(UVTex, UV2).r*texture_scale;
                             v = {TEXTURE}(UVTex, UV2).g*texture_scale;
                         }} else {{
-                            y = {TEXTURE}(YTex, UV).r*texture_scale;
+                            y = sharpen_sample(YTex, UV, vec2(texel_width, texel_height)).r*texture_scale;
                             u = {TEXTURE}(UVTex, UV).r*texture_scale;
                             v = {TEXTURE}(UVTex, UV).g*texture_scale;
                         }}
@@ -392,11 +436,11 @@ class ShaderSources:
                 }}
             }} else {{
                 if (overlap_pos<=overlap_ratio) {{
-                    y = {TEXTURE}(YTex,  UV).r*texture_scale;
+                    y = sharpen_sample(YTex, UV, vec2(texel_width, texel_height)).r*texture_scale;
                     u = {TEXTURE}(UVTex, UV).r*texture_scale;
                     v = {TEXTURE}(UVTex, UV).g*texture_scale;
                 }} else {{
-                    y = {TEXTURE}(YTex2,  UV).r*texture_scale;
+                    y = sharpen_sample(YTex2, UV, vec2(ref_texel_width, ref_texel_height)).r*texture_scale;
                     u = {TEXTURE}(UVTex2, UV).r*texture_scale;
                     v = {TEXTURE}(UVTex2, UV).g*texture_scale;
                 }}
@@ -418,12 +462,13 @@ class ShaderSources:
         {DECLARE_GLOBAL_COLOUR}
 
         {fragmentShader_apply_filters}
+        {fragmentShader_sharpen}
 
         {DECLARE_MODULO}
 
         void main() {{
           {DECLARE_LOCAL_COLOUR}
-          vec4 bayer = {TEXTURE}(backgroundTexture, UV);
+          vec4 bayer = sharpen_sample(backgroundTexture, UV, vec2(texel_width, texel_height));
           // transform bayer data to RGB
           int r,gr,gb,b;
           r  = mymod(channels,     4);
@@ -468,11 +513,12 @@ class ShaderSources:
 
         {fragmentShader_apply_filters}
         {fragmentShader_yuv2rgb}
+        {fragmentShader_sharpen_rect}
 
         void main() {{
           {DECLARE_LOCAL_COLOUR}
           vec2 coord = UV * u_resolution;
-          float y = texture2DRect(YTex,   coord).r * texture_scale;
+          float y = sharpen_luma_rect(YTex, coord, u_resolution) * texture_scale;
           vec2  cbcr = texture2DRect(CbCrTex, coord * 0.5).rg * texture_scale;  // Cb=.r, Cr=.g
           vec3 rgb = yuv2rgb(vec3(y, cbcr.r, cbcr.g));
           colour = apply_filters(rgb, max_value, texture_scale, max_type,
@@ -503,6 +549,7 @@ class ShaderSources:
 
         {fragmentShader_apply_filters}
         {fragmentShader_yuv2rgb}
+        {fragmentShader_sharpen_rect}
 
         void main() {{
           {DECLARE_LOCAL_COLOUR}
@@ -526,16 +573,17 @@ class ShaderSources:
                   vec3 rgb_diff = min(max((rgb2-rgb1)*difference_scaling+0.5,0),1);
                   colour = apply_filters(rgb_diff,max_value, texture_scale, max_type, black_level, g_r_coeff, g_b_coeff, white_level, gamma);
               }} else {{
-                  vec3 rgb = yuv2rgb(vec3(y2,cbcr2.r, cbcr2.g));
+                  float display_y = sharpen_luma_rect(YTex2, coord2, u_resolution2) * texture_scale;
+                  vec3 rgb = yuv2rgb(vec3(display_y,cbcr2.r, cbcr2.g));
                   colour = apply_filters(rgb,max_value, texture_scale, max_type, black_level, g_r_coeff, g_b_coeff, white_level, gamma);
               }}
           }} else {{
             // skip overlap_mode==3 for now, as it is not supported for NV12 IOSurface
             if (overlap_pos<=overlap_ratio) {{
-                y = texture2DRect(YTex,   coord).r * texture_scale;
+                y = sharpen_luma_rect(YTex, coord, u_resolution) * texture_scale;
                 cbcr = texture2DRect(CbCrTex, coord * 0.5).rg * texture_scale;
             }} else {{
-                y = texture2DRect(YTex2,   coord2).r * texture_scale;
+                y = sharpen_luma_rect(YTex2, coord2, u_resolution2) * texture_scale;
                 cbcr = texture2DRect(CbCrTex2, coord2 * 0.5).rg * texture_scale;
             }}
             vec3 rgb = yuv2rgb(vec3(y, cbcr.r, cbcr.g));

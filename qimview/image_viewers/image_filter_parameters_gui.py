@@ -14,6 +14,7 @@ class ImageFilterParametersGui:
         self.g_r_gui   = None
         self.g_b_gui   = None
         self.saturation_gui    = None
+        self.sharpness_gui     = None
         self.imdiff_factor_gui = None
         self.event_recorder    = None
         self.name              = name
@@ -46,6 +47,11 @@ class ImageFilterParametersGui:
         self.saturation_gui.set_tooltip("Image Saturation")
         self.saturation_gui.set_event_recorder(self.event_recorder)
 
+    def add_sharpness(self, layout, callback):
+        self.sharpness_gui = NumericParameterGui("Sharp", self.params.sharpness, callback, layout, self.name)
+        self.sharpness_gui.set_tooltip("Image sharpening strength")
+        self.sharpness_gui.set_event_recorder(self.event_recorder)
+
     def add_imdiff_factor(self, layout, callback):
         self.imdiff_factor_gui = NumericParameterGui("Imdiff x", self.params.imdiff_factor, callback, layout, self.name)
         self.imdiff_factor_gui.set_tooltip("Image differences display factor")
@@ -58,7 +64,7 @@ class ImageFilterParametersGui:
 
     def reset_all(self):
         for v in vars(self):
-            if 'gui' in v:
+            if 'gui' in v and self.__dict__[v]:
                 self.__dict__[v].reset()
 
     def updateGui(self):
