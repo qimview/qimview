@@ -2,12 +2,13 @@ import unittest
 from typing import cast
 from unittest.mock import patch
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 from qimview.image_viewers.multi_view import MultiView, ViewerType
 from qimview.video_player.video_player_av import VideoPlayerAV
 from qimview.video_player.video_player_base import VideoPlayerBase
+from qimview.video_player.video_scheduler import VideoScheduler
 
 
 class ComparisonPlayer:
@@ -130,6 +131,10 @@ class VideoFilterControlsTests(unittest.TestCase):
         self.app.sendEvent(players[1].widget, QtCore.QEvent(QtCore.QEvent.Type.Enter))
         self.assertIs(self.app.focusWidget(), players[1].widget)
 
+        players[0].widget.setFocus()
+        self.app.sendEvent(players[1]._center_play_pause, QtCore.QEvent(QtCore.QEvent.Type.Enter))
+        self.assertIs(self.app.focusWidget(), players[1].widget)
+
         dialog = QtWidgets.QDialog(window)
         dialog.setWindowModality(QtCore.Qt.WindowModality.ApplicationModal)
         dialog.show()
@@ -139,6 +144,79 @@ class VideoFilterControlsTests(unittest.TestCase):
         self.app.sendEvent(players[0].widget, QtCore.QEvent(QtCore.QEvent.Type.Enter))
         self.assertIsNot(self.app.focusWidget(), players[0].widget)
         dialog.close()
+
+    def test_center_play_pause_visibility_and_action(self):
+        with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp") as provider:
+            provider.return_value.get_time.return_value = 0.0
+            player = VideoPlayerAV(use_decode_video_py=True)
+        self.addCleanup(player.close)
+        player.resize(500, 400)
+        self.app.processEvents()
+        button = player._center_play_pause
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.accessibleName(), "Play")
+        self.assertLessEqual((button.geometry().center() - player.widget.rect().center()).manhattanLength(), 2)
+
+        class Scheduler:
+            def __init__(self):
+                self._players = [player]
+                self.is_running = False
+
+            def play(self):
+                self.is_running = True
+                player.set_play()
+
+            def pause(self):
+                self.is_running = False
+                player.set_pause()
+
+        player._scheduler = Scheduler()
+        with patch.object(player, "_start_audio"), patch.object(player, "_stop_audio"), \
+             patch.object(player.widget, "resetTextureBuffers"):
+            self.app.sendEvent(button, QtCore.QEvent(QtCore.QEvent.Type.Enter))
+            QTest.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
+            self.assertTrue(player._scheduler.is_running)
+            self.assertTrue(button.isVisible())
+            self.assertEqual(button.accessibleName(), "Pause")
+
+            self.app.sendEvent(button, QtCore.QEvent(QtCore.QEvent.Type.Leave))
+            self.assertTrue(button.isHidden())
+            center = QtCore.QPointF(player.widget.rect().center())
+            move = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseMove, center, center,
+                                     QtCore.Qt.MouseButton.NoButton, QtCore.Qt.MouseButton.NoButton,
+                                     QtCore.Qt.KeyboardModifier.NoModifier)
+            self.app.sendEvent(player.widget, move)
+            self.assertTrue(button.isVisible())
+            QTest.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
+            self.assertFalse(player._scheduler.is_running)
+            self.app.sendEvent(player.widget, QtCore.QEvent(QtCore.QEvent.Type.Leave))
+            self.assertTrue(button.isVisible())
+            self.assertEqual(button.accessibleName(), "Play")
+
+        for icon in (player._center_icon_play, player._center_icon_pause):
+            image = icon.pixmap(QtCore.QSize(28, 28)).toImage()
+            colors = [image.pixelColor(x, y) for y in range(image.height()) for x in range(image.width())]
+            self.assertTrue(any(color.alpha() > 0 and min(color.red(), color.green(), color.blue()) > 200
+                                for color in colors))
+
+    def test_center_controls_follow_comparison_scheduler(self):
+        with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp") as provider:
+            provider.return_value.get_time.return_value = 0.0
+            provider.return_value._ticks_per_frame = 1
+            players = [VideoPlayerAV(use_decode_video_py=True) for _ in range(2)]
+        for player in players:
+            self.addCleanup(player.close)
+            player._audio_enabled = False
+        scheduler = VideoScheduler()
+        scheduler.set_players(players)
+        with patch.object(scheduler, "_display_remaining_frames"), \
+             patch.object(players[0].widget, "resetTextureBuffers"), \
+             patch.object(players[1].widget, "resetTextureBuffers"), \
+             patch.object(players[0], "update_position"):
+            scheduler.play()
+            self.assertTrue(all(player._center_play_pause.isHidden() for player in players))
+            scheduler.pause()
+            self.assertTrue(all(not player._center_play_pause.isHidden() for player in players))
 
 
 if __name__ == "__main__":

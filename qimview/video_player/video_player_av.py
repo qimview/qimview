@@ -180,6 +180,22 @@ class VideoPlayerAV(VideoPlayerBase):
 
         self._controls_overlay = QtWidgets.QFrame(self.widget)
         self._controls_overlay.setObjectName("videoPlaybackControls")
+        self._center_playing = False
+        self._center_hover = False
+        self._center_play_pause = QtWidgets.QToolButton(self.widget)
+        self._center_play_pause.setFixedSize(56, 56)
+        self._center_play_pause.setIconSize(QtCore.QSize(28, 28))
+        self._center_play_pause.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self._center_play_pause.setStyleSheet(
+            "QToolButton { background: rgba(16, 20, 26, 190); color: white; "
+            "border: 1px solid rgba(255, 255, 255, 100); border-radius: 28px; }"
+            "QToolButton:hover { background: rgba(16, 20, 26, 230); }"
+        )
+        self._center_icon_play = self._make_center_icon(self._icon_play)
+        self._center_icon_pause = self._make_center_icon(self._icon_pause)
+        self._center_play_pause.clicked.connect(self.play_pause)
+        self._center_play_pause.installEventFilter(self)
+        self._update_center_play_pause()
         overlay_style = (
             "QWidget#videoFilterControls, QFrame#videoPlaybackControls {"
             "background-color: rgba(16, 20, 26, 210);"
@@ -250,13 +266,46 @@ class VideoPlayerAV(VideoPlayerBase):
         self._controls_overlay.setGeometry(
             margin, overlay_y, overlay_width, overlay_height
         )
+        self._center_play_pause.move(
+            (self.widget.width() - self._center_play_pause.width()) // 2,
+            (self.widget.height() - self._center_play_pause.height()) // 2,
+        )
+        self._center_play_pause.raise_()
         self._filter_controls_overlay.raise_()
         self._controls_overlay.raise_()
+
+    @staticmethod
+    def _make_center_icon(icon):
+        pixmap = icon.pixmap(QtCore.QSize(28, 28))
+        painter = QtGui.QPainter(pixmap)
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(pixmap.rect(), QtCore.Qt.GlobalColor.white)
+        painter.end()
+        return QtGui.QIcon(pixmap)
+
+    def _update_center_play_pause(self) -> None:
+        playing = self._center_playing
+        self._center_play_pause.setIcon(self._center_icon_pause if playing else self._center_icon_play)
+        label = "Pause" if playing else "Play"
+        self._center_play_pause.setToolTip(label)
+        self._center_play_pause.setAccessibleName(label)
+        self._center_play_pause.setVisible(not playing or self._center_hover)
 
     def eventFilter(self, watched, event):
         if watched is self.widget and event.type() == QtCore.QEvent.Type.Resize:
             self._position_controls_overlay()
-        elif event.type() == QtCore.QEvent.Type.Enter and self.window().isActiveWindow():
+        elif watched is self.widget and event.type() == QtCore.QEvent.Type.MouseMove and isinstance(event, QtGui.QMouseEvent):
+            center = self.widget.rect().center()
+            region = QtCore.QRect(center.x() - 60, center.y() - 60, 120, 120)
+            self._center_hover = region.contains(event.position().toPoint())
+            self._update_center_play_pause()
+        elif watched is self.widget and event.type() == QtCore.QEvent.Type.Leave:
+            self._center_hover = False
+            self._update_center_play_pause()
+        elif watched is self._center_play_pause and event.type() in (QtCore.QEvent.Type.Enter, QtCore.QEvent.Type.Leave):
+            self._center_hover = event.type() == QtCore.QEvent.Type.Enter
+            self._update_center_play_pause()
+        if event.type() == QtCore.QEvent.Type.Enter and self.window().isActiveWindow():
             focused = QtWidgets.QApplication.focusWidget()
             if watched is self.widget or (focused is not self.widget and not self.widget.isAncestorOf(focused)):
                 self.widget.setFocus(QtCore.Qt.FocusReason.MouseFocusReason)
@@ -457,6 +506,8 @@ class VideoPlayerAV(VideoPlayerBase):
 
     def set_pause(self):
         """ Method called from scheduler """
+        self._center_playing = False
+        self._update_center_play_pause()
         self._frame_provider.playing = False
         if self._audio_enabled:
             self._stop_audio()
@@ -471,6 +522,8 @@ class VideoPlayerAV(VideoPlayerBase):
     
     def set_play(self):
         """ Method called from scheduler """
+        self._center_playing = True
+        self._update_center_play_pause()
         self._frame_provider.playing = True
         self._start_video_time = self._frame_provider.get_time()
         self._start_audio()
