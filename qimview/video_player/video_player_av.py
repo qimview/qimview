@@ -228,6 +228,10 @@ class VideoPlayerAV(VideoPlayerBase):
         controls_layout.addLayout(self._hor_layout)
 
         self.widget.installEventFilter(self)
+        for overlay in (self._filter_controls_overlay, self._controls_overlay):
+            overlay.installEventFilter(self)
+            for child in overlay.findChildren(QtWidgets.QWidget):
+                child.installEventFilter(self)
         self._controls_overlay.show()
         self._position_controls_overlay()
 
@@ -251,6 +255,10 @@ class VideoPlayerAV(VideoPlayerBase):
     def eventFilter(self, watched, event):
         if watched is self.widget and event.type() == QtCore.QEvent.Type.Resize:
             self._position_controls_overlay()
+        elif event.type() == QtCore.QEvent.Type.Enter and self.window().isActiveWindow():
+            focused = QtWidgets.QApplication.focusWidget()
+            if watched is self.widget or (focused is not self.widget and not self.widget.isAncestorOf(focused)):
+                self.widget.setFocus(QtCore.Qt.FocusReason.MouseFocusReason)
         return super().eventFilter(watched, event)
 
     def set_audio_enabled(self, enabled: bool) -> None:

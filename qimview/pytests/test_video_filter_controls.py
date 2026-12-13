@@ -1,7 +1,9 @@
 import unittest
 from typing import cast
+from unittest.mock import patch
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
+from PySide6.QtTest import QTest
 
 from qimview.video_player.video_player_av import VideoPlayerAV
 from qimview.video_player.video_player_base import VideoPlayerBase
@@ -73,6 +75,48 @@ class VideoFilterControlsTests(unittest.TestCase):
     def test_sliders_still_update_viewer(self):
         self.player.filter_params_gui.sharpness_gui.setValue(75)
         self.assertEqual(self.player.widget.filter_params.sharpness.float, 0.75)
+
+    def test_hover_focus_routes_keys_to_player(self):
+        window = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(window)
+        with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp"):
+            players = [VideoPlayerAV(window, use_decode_video_py=True) for _ in range(2)]
+        for player in players:
+            layout.addWidget(player)
+        window.resize(800, 400)
+        window.show()
+        window.activateWindow()
+        self.app.processEvents()
+        self.addCleanup(window.close)
+        if not window.isActiveWindow():
+            self.skipTest("Test window could not be activated")
+
+        for player in players:
+            self.app.sendEvent(player.widget, QtCore.QEvent(QtCore.QEvent.Type.Enter))
+            self.assertIs(self.app.focusWidget(), player.widget)
+            QTest.keyClick(self.app.focusWidget(), QtCore.Qt.Key.Key_F)
+            self.assertTrue(player.filters_widget.isVisible())
+
+        players[0].widget.setFocus()
+        slider = players[1].filter_params_gui.gamma_gui
+        self.app.sendEvent(slider, QtCore.QEvent(QtCore.QEvent.Type.Enter))
+        self.assertIs(self.app.focusWidget(), players[1].widget)
+        slider.setFocus()
+        other_slider = players[1].filter_params_gui.bl_gui
+        self.app.sendEvent(other_slider, QtCore.QEvent(QtCore.QEvent.Type.Enter))
+        self.assertIs(self.app.focusWidget(), slider)
+        self.app.sendEvent(players[1].widget, QtCore.QEvent(QtCore.QEvent.Type.Enter))
+        self.assertIs(self.app.focusWidget(), players[1].widget)
+
+        dialog = QtWidgets.QDialog(window)
+        dialog.setWindowModality(QtCore.Qt.WindowModality.ApplicationModal)
+        dialog.show()
+        dialog.activateWindow()
+        self.app.processEvents()
+        self.assertFalse(window.isActiveWindow())
+        self.app.sendEvent(players[0].widget, QtCore.QEvent(QtCore.QEvent.Type.Enter))
+        self.assertIsNot(self.app.focusWidget(), players[0].widget)
+        dialog.close()
 
 
 if __name__ == "__main__":
