@@ -193,6 +193,9 @@ class VideoPlayerAV(VideoPlayerBase):
         )
         self._center_icon_play = self._make_center_icon(self._icon_play)
         self._center_icon_pause = self._make_center_icon(self._icon_pause)
+        self._icon_play = self._center_icon_play
+        self._icon_pause = self._center_icon_pause
+        self._button_play_pause.setIcon(self._icon_play)
         self._center_play_pause.clicked.connect(self.play_pause)
         self._center_play_pause.installEventFilter(self)
         self._update_center_play_pause()

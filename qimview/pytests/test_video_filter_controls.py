@@ -155,6 +155,7 @@ class VideoFilterControlsTests(unittest.TestCase):
         button = player._center_play_pause
         self.assertTrue(button.isVisible())
         self.assertEqual(button.accessibleName(), "Play")
+        self.assertEqual(player._button_play_pause.icon().cacheKey(), player._icon_play.cacheKey())
         self.assertLessEqual((button.geometry().center() - player.widget.rect().center()).manhattanLength(), 2)
 
         class Scheduler:
@@ -178,6 +179,7 @@ class VideoFilterControlsTests(unittest.TestCase):
             self.assertTrue(player._scheduler.is_running)
             self.assertTrue(button.isVisible())
             self.assertEqual(button.accessibleName(), "Pause")
+            self.assertEqual(player._button_play_pause.icon().cacheKey(), player._icon_pause.cacheKey())
 
             self.app.sendEvent(button, QtCore.QEvent(QtCore.QEvent.Type.Leave))
             self.assertTrue(button.isHidden())
@@ -192,8 +194,9 @@ class VideoFilterControlsTests(unittest.TestCase):
             self.app.sendEvent(player.widget, QtCore.QEvent(QtCore.QEvent.Type.Leave))
             self.assertTrue(button.isVisible())
             self.assertEqual(button.accessibleName(), "Play")
+            self.assertEqual(player._button_play_pause.icon().cacheKey(), player._icon_play.cacheKey())
 
-        for icon in (player._center_icon_play, player._center_icon_pause):
+        for icon in (player._icon_play, player._icon_pause, player._center_icon_play, player._center_icon_pause):
             image = icon.pixmap(QtCore.QSize(28, 28)).toImage()
             colors = [image.pixelColor(x, y) for y in range(image.height()) for x in range(image.width())]
             self.assertTrue(any(color.alpha() > 0 and min(color.red(), color.green(), color.blue()) > 200
