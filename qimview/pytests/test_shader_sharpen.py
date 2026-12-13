@@ -84,9 +84,9 @@ def render_shader(fragment, image, strength, reference=None, difference=False, c
     gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
     result = np.empty((height, width, 4), dtype=np.float32)
     gl.glReadPixels(0, 0, width, height, gl.GL_RGBA, gl.GL_FLOAT, result)
-    gl.glDeleteFramebuffers(1, [framebuffer])
-    gl.glDeleteTextures(textures + [output])
-    gl.glDeleteVertexArrays(1, [vao])
+    gl.glDeleteFramebuffers(1, np.array([framebuffer], dtype=np.uint32))
+    gl.glDeleteTextures(np.array(textures + [output], dtype=np.uint32))
+    gl.glDeleteVertexArrays(1, np.array([vao], dtype=np.uint32))
     gl.glDeleteProgram(program)
     return result[:, :, :3]
 

@@ -234,6 +234,7 @@ class VideoPlayerAV(VideoPlayerBase):
     def _position_controls_overlay(self) -> None:
         margin = 8
         overlay_width = max(0, self.widget.width() - 2 * margin)
+        self._filter_controls_overlay.set_available_width(overlay_width)
         filter_height = self._filter_controls_overlay.sizeHint().height()
         self._filter_controls_overlay.setGeometry(
             margin, margin, overlay_width, filter_height
@@ -388,11 +389,15 @@ class VideoPlayerAV(VideoPlayerBase):
         for player in self._compare_players:
             player.set_audio_enabled(True)
         self._compare_players = []
+        self.filters_widget.set_comparison_available(False)
+        self._position_controls_overlay()
         
     def compare(self, player):
         self._compare_players.append(player)
         self._compare_timeshift.append(0)
         player.set_audio_enabled(False)
+        self.filters_widget.set_comparison_available(True)
+        self._position_controls_overlay()
         print(f"{self._compare_players=} {self._compare_timeshift=}")
 
     def changeComparisonRef(self):
