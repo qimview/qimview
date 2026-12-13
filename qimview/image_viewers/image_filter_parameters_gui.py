@@ -2,6 +2,40 @@
 from qimview.utils.qt_imports import *
 from qimview.parameters.numeric_parameter_gui import NumericParameterGui
 
+class BooleanParameterGui(QtWidgets.QCheckBox):
+    def __init__(self, name, param, callback, layout, parent_name=""):
+        super().__init__(name)
+        self.param = param
+        self.callback = callback
+        self.event_recorder = None
+        self.widget_name = f"checkbox_{parent_name}_{name}"
+        self.setChecked(bool(param.value))
+        self.toggled.connect(self.changed)
+        layout.addWidget(self)
+
+    def changed(self, checked):
+        self.param.value = int(checked)
+        self.callback()
+
+    def reset(self):
+        self.setChecked(bool(self.param.default_value))
+
+    def updateGui(self):
+        self.setChecked(bool(self.param.value))
+
+    def set_event_recorder(self, event_recorder):
+        self.event_recorder = event_recorder
+        if event_recorder is not None:
+            event_recorder.register_widget(id(self), self.widget_name)
+
+    def register_event_player(self, event_player):
+        event_player.register_widget(self.widget_name, self)
+
+    def event(self, event):
+        if getattr(self, 'event_recorder', None) is not None and event.spontaneous():
+            self.event_recorder.store_event(self, event)
+        return super().event(event)
+
 class ImageFilterParametersGui:
     def __init__(self, parameters, name=""):
         """
@@ -14,6 +48,8 @@ class ImageFilterParametersGui:
         self.g_r_gui   = None
         self.g_b_gui   = None
         self.saturation_gui    = None
+        self.sharpness_gui     = None
+        self.interpolation_gui = None
         self.imdiff_factor_gui = None
         self.event_recorder    = None
         self.name              = name
@@ -46,6 +82,16 @@ class ImageFilterParametersGui:
         self.saturation_gui.set_tooltip("Image Saturation")
         self.saturation_gui.set_event_recorder(self.event_recorder)
 
+    def add_sharpness(self, layout, callback):
+        self.sharpness_gui = NumericParameterGui("Sharp", self.params.sharpness, callback, layout, self.name)
+        self.sharpness_gui.set_tooltip("Image sharpening strength")
+        self.sharpness_gui.set_event_recorder(self.event_recorder)
+
+    def add_interpolation(self, layout, callback):
+        self.interpolation_gui = BooleanParameterGui("Smooth", self.params.interpolation, callback, layout, self.name)
+        self.interpolation_gui.setToolTip("Use bilinear interpolation when enlarging the image")
+        self.interpolation_gui.set_event_recorder(self.event_recorder)
+
     def add_imdiff_factor(self, layout, callback):
         self.imdiff_factor_gui = NumericParameterGui("Imdiff x", self.params.imdiff_factor, callback, layout, self.name)
         self.imdiff_factor_gui.set_tooltip("Image differences display factor")
@@ -58,7 +104,7 @@ class ImageFilterParametersGui:
 
     def reset_all(self):
         for v in vars(self):
-            if 'gui' in v:
+            if 'gui' in v and self.__dict__[v]:
                 self.__dict__[v].reset()
 
     def updateGui(self):

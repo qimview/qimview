@@ -13,6 +13,44 @@ from qimview.image_viewers.fullscreen_helper           import FullScreenHelper
 # Class that derives from ImageViewer
 ImageViewerClass = NewType('ImageViewerClass', ImageViewer)
 
+class VideoFilterControls(QtWidgets.QWidget):
+    def __init__(self):
+        super().__init__()
+        self._grid = QtWidgets.QGridLayout(self)
+        self._controls = []
+        self._columns = 0
+        self._comparison_control = None
+
+    def add_control(self, add_slider, callback, comparison=False):
+        control = QtWidgets.QWidget(self)
+        layout = QtWidgets.QHBoxLayout(control)
+        layout.setContentsMargins(0, 0, 0, 0)
+        add_slider(layout, callback)
+        self._controls.append(control)
+        if comparison:
+            self._comparison_control = control
+            control.hide()
+        self._columns = 0
+        self.set_available_width(self.width())
+
+    def set_comparison_available(self, available):
+        if self._comparison_control is not None:
+            self._comparison_control.setVisible(available)
+
+    def set_available_width(self, width):
+        columns = 4 if width >= 640 else 2 if width >= 320 else 1
+        if self._columns == columns:
+            return
+        self._columns = columns
+        for index, control in enumerate(self._controls):
+            self._grid.addWidget(control, index // columns, index % columns)
+        self._grid.invalidate()
+        self.updateGeometry()
+
+    def resizeEvent(self, event):
+        self.set_available_width(event.size().width())
+        super().resizeEvent(event)
+
 class VideoPlayerBase(QtWidgets.QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -47,21 +85,18 @@ class VideoPlayerBase(QtWidgets.QWidget):
         self.filter_params = ImageFilterParameters()
         self.filter_params_gui = ImageFilterParametersGui(self.filter_params, name="TestViewer")
 
-        filters_widget = QtWidgets.QWidget()
-        filters_layout = QtWidgets.QHBoxLayout()
-        filters_widget.setLayout(filters_layout)
-        # Add color difference slider
-        self.filter_params_gui.add_imdiff_factor(filters_layout, self.update_image_intensity_event)
-
-        self.filter_params_gui.add_blackpoint(filters_layout, self.update_image_intensity_event)
-        # white point adjustment
-        self.filter_params_gui.add_whitepoint(filters_layout, self.update_image_intensity_event)
-        # Gamma adjustment
-        self.filter_params_gui.add_gamma(filters_layout, self.update_image_intensity_event)
-        # G_R adjustment
-        self.filter_params_gui.add_g_r(filters_layout, self.update_image_intensity_event)
-        # G_B adjustment
-        self.filter_params_gui.add_g_b(filters_layout, self.update_image_intensity_event)
+        filters_widget = VideoFilterControls()
+        callback = self.update_image_intensity_event
+        filters_widget.add_control(self.filter_params_gui.add_blackpoint, callback)
+        filters_widget.add_control(self.filter_params_gui.add_whitepoint, callback)
+        filters_widget.add_control(self.filter_params_gui.add_gamma, callback)
+        if self.viewer_class is GLImageViewerShaders:
+            filters_widget.add_control(self.filter_params_gui.add_sharpness, callback)
+        filters_widget.add_control(self.filter_params_gui.add_g_r, callback)
+        filters_widget.add_control(self.filter_params_gui.add_g_b, callback)
+        if self.viewer_class is GLImageViewerShaders:
+            filters_widget.add_control(self.filter_params_gui.add_interpolation, callback)
+        filters_widget.add_control(self.filter_params_gui.add_imdiff_factor, callback, comparison=True)
 
         filters_widget.setVisible(False)
 

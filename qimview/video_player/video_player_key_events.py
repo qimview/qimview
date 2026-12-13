@@ -32,6 +32,8 @@ class VideoPlayerKeyEvents:
                 'Ctrl+Left'   : self.prevKeyFrame,
                 'PgUp'        : self.nextSecond,
                 'PgDown'      : self.prevSecond,
+                'Up'          : self.next10Second,
+                'Down'        : self.prev10Second,
                 'F1'          : self.helpDialog,
                 'F10'         : self.toggleFullScreen,
                 'Esc'         : self.exitFullScreen,
@@ -42,7 +44,7 @@ class VideoPlayerKeyEvents:
 
         self._help_tabs  : List[Tuple[str,str]] = []
         self._help_links : str = ''
-        self._debug : bool = False
+        self._debug : bool = True
 
     def _get_markdown_help(self) -> str:
         res = ''
@@ -200,6 +202,22 @@ class VideoPlayerKeyEvents:
         """ display Frame at -1 second """
         p = self._player
         p.play_position = max(0,p.play_position-1)
+        p.set_play_position(fromGUI=True, exact=False)
+        p.update_position(force=True)
+        return True
+
+    def next10Second(self) -> bool:
+        """ display Frame at +10 second """
+        p = self._player
+        p.play_position = p.play_position+10
+        p.set_play_position(fromGUI=True, exact=False)
+        p.update_position(force=True)
+        return True
+
+    def prev10Second(self) -> bool:
+        """ display Frame at -10 second """
+        p = self._player
+        p.play_position = max(0,p.play_position-10)
         p.set_play_position(fromGUI=True, exact=False)
         p.update_position(force=True)
         return True

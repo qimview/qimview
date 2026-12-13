@@ -445,12 +445,16 @@ class MultiView(QtWidgets.QWidget):
         self.filter_params_gui.add_whitepoint(parameters_layout, self.update_image_intensity_event)
         # --- Gamma adjustment
         self.filter_params_gui.add_gamma(parameters_layout, self.update_image_intensity_event)
+        if self.viewer_mode == ViewerType.OPENGL_SHADERS_VIEWER:
+            self.filter_params_gui.add_sharpness(parameters_layout, self.update_image_intensity_event)
 
     def layout_parameters_2(self, parameters2_layout):
         # --- G_R adjustment
         self.filter_params_gui.add_g_r(parameters2_layout, self.update_image_intensity_event)
         # --- G_B adjustment
         self.filter_params_gui.add_g_b(parameters2_layout, self.update_image_intensity_event)
+        if self.viewer_mode == ViewerType.OPENGL_SHADERS_VIEWER:
+            self.filter_params_gui.add_interpolation(parameters2_layout, self.update_image_intensity_event)
 
     def update_layout(self):
         self.print_log("update_layout")

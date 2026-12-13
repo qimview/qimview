@@ -187,7 +187,8 @@ class VideoPlayerAV(VideoPlayerBase):
             "border: 1px solid rgba(255, 255, 255, 48);"
             "border-radius: 6px;"
             "}"
-            "QWidget#videoFilterControls QLabel, QFrame#videoPlaybackControls QLabel {"
+            "QWidget#videoFilterControls QLabel, QWidget#videoFilterControls QCheckBox, "
+            "QFrame#videoPlaybackControls QLabel {"
             "color: #f5f7fa; background: transparent; border: none;"
             "}"
             "QWidget#videoFilterControls QSlider, QFrame#videoPlaybackControls QSlider {"
@@ -228,12 +229,17 @@ class VideoPlayerAV(VideoPlayerBase):
         controls_layout.addLayout(self._hor_layout)
 
         self.widget.installEventFilter(self)
+        for overlay in (self._filter_controls_overlay, self._controls_overlay):
+            overlay.installEventFilter(self)
+            for child in overlay.findChildren(QtWidgets.QWidget):
+                child.installEventFilter(self)
         self._controls_overlay.show()
         self._position_controls_overlay()
 
     def _position_controls_overlay(self) -> None:
         margin = 8
         overlay_width = max(0, self.widget.width() - 2 * margin)
+        self._filter_controls_overlay.set_available_width(overlay_width)
         filter_height = self._filter_controls_overlay.sizeHint().height()
         self._filter_controls_overlay.setGeometry(
             margin, margin, overlay_width, filter_height
@@ -250,6 +256,10 @@ class VideoPlayerAV(VideoPlayerBase):
     def eventFilter(self, watched, event):
         if watched is self.widget and event.type() == QtCore.QEvent.Type.Resize:
             self._position_controls_overlay()
+        elif event.type() == QtCore.QEvent.Type.Enter and self.window().isActiveWindow():
+            focused = QtWidgets.QApplication.focusWidget()
+            if watched is self.widget or (focused is not self.widget and not self.widget.isAncestorOf(focused)):
+                self.widget.setFocus(QtCore.Qt.FocusReason.MouseFocusReason)
         return super().eventFilter(watched, event)
 
     def set_audio_enabled(self, enabled: bool) -> None:
@@ -388,11 +398,15 @@ class VideoPlayerAV(VideoPlayerBase):
         for player in self._compare_players:
             player.set_audio_enabled(True)
         self._compare_players = []
+        self.filters_widget.set_comparison_available(False)
+        self._position_controls_overlay()
         
     def compare(self, player):
         self._compare_players.append(player)
         self._compare_timeshift.append(0)
         player.set_audio_enabled(False)
+        self.filters_widget.set_comparison_available(True)
+        self._position_controls_overlay()
         print(f"{self._compare_players=} {self._compare_timeshift=}")
 
     def changeComparisonRef(self):
