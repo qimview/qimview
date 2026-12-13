@@ -16,6 +16,7 @@ class ImageFilterParameters:
         # Saturation
         self.saturation = NumericParameter(50, 50, [0, 150], 50)
         self.sharpness = NumericParameter(0, 0, [0, 200], 100)
+        self.interpolation = NumericParameter(0, 0, [0, 1], 1)
         # Image difference factor
         self.imdiff_factor = NumericParameter(30, 30, [1, 100], 10)
 

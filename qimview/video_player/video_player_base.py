@@ -94,6 +94,8 @@ class VideoPlayerBase(QtWidgets.QWidget):
             filters_widget.add_control(self.filter_params_gui.add_sharpness, callback)
         filters_widget.add_control(self.filter_params_gui.add_g_r, callback)
         filters_widget.add_control(self.filter_params_gui.add_g_b, callback)
+        if self.viewer_class is GLImageViewerShaders:
+            filters_widget.add_control(self.filter_params_gui.add_interpolation, callback)
         filters_widget.add_control(self.filter_params_gui.add_imdiff_factor, callback, comparison=True)
 
         filters_widget.setVisible(False)

@@ -5,6 +5,7 @@ from unittest.mock import patch
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtTest import QTest
 
+from qimview.image_viewers.multi_view import MultiView, ViewerType
 from qimview.video_player.video_player_av import VideoPlayerAV
 from qimview.video_player.video_player_base import VideoPlayerBase
 
@@ -44,7 +45,7 @@ class VideoFilterControlsTests(unittest.TestCase):
         sliders = self.player.filter_params_gui
         controls = [slider.parentWidget() for slider in (
             sliders.bl_gui, sliders.wl_gui, sliders.gamma_gui, sliders.sharpness_gui,
-            sliders.g_r_gui, sliders.g_b_gui, sliders.imdiff_factor_gui,
+            sliders.g_r_gui, sliders.g_b_gui, sliders.interpolation_gui, sliders.imdiff_factor_gui,
         )]
         grid = cast(QtWidgets.QGridLayout, self.panel.layout())
         for width, columns in ((800, 4), (500, 2), (250, 1)):
@@ -75,6 +76,27 @@ class VideoFilterControlsTests(unittest.TestCase):
     def test_sliders_still_update_viewer(self):
         self.player.filter_params_gui.sharpness_gui.setValue(75)
         self.assertEqual(self.player.widget.filter_params.sharpness.float, 0.75)
+
+    def test_interpolation_checkbox_updates_and_resets(self):
+        checkbox = self.player.filter_params_gui.interpolation_gui
+        self.assertFalse(checkbox.isChecked())
+        checkbox.setChecked(True)
+        self.assertEqual(self.player.widget.filter_params.interpolation.value, 1)
+        self.player.filter_params_gui.reset_all()
+        self.assertFalse(checkbox.isChecked())
+        self.assertEqual(self.player.widget.filter_params.interpolation.value, 0)
+
+    def test_interpolation_multi_view_sync_and_reset(self):
+        viewer = MultiView(viewer_mode=ViewerType.OPENGL_SHADERS_VIEWER)
+        viewer.update_image_buttons()
+        viewer.update_layout()
+        checkbox = viewer.filter_params_gui.interpolation_gui
+        checkbox.setChecked(True)
+        self.assertEqual(viewer.image_viewers[0].filter_params.interpolation.value, 1)
+        viewer.reset_intensities()
+        self.assertFalse(checkbox.isChecked())
+        self.assertEqual(viewer.image_viewers[0].filter_params.interpolation.value, 0)
+        viewer.close()
 
     def test_hover_focus_routes_keys_to_player(self):
         window = QtWidgets.QWidget()

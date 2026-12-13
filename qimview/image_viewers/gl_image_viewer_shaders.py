@@ -278,6 +278,14 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
     def paintGL(self):
         self.paintAll(make_current=False)
 
+    def bind_display_texture(self, gl_functions, target, texture):
+        gl_functions.glBindTexture(target, texture)
+        interpolate = bool(self.filter_params.interpolation.value)
+        gl_functions.glTexParameteri(target, gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR if interpolate else gl.GL_NEAREST)
+        wrap = gl.GL_CLAMP_TO_EDGE if interpolate or target == gl.GL_TEXTURE_RECTANGLE else gl.GL_REPEAT
+        gl_functions.glTexParameteri(target, gl.GL_TEXTURE_WRAP_S, wrap)
+        gl_functions.glTexParameteri(target, gl.GL_TEXTURE_WRAP_T, wrap)
+
     def setShaderProgram(self, program: shaders.ShaderProgram, twotex: bool):
         if self.program != program:
             print(f" {gl.glGetString(gl.GL_RENDERER)=} {gl.glGetString(gl.GL_VENDOR)=} {gl.glGetString(gl.GL_VERSION)=}")
@@ -493,41 +501,41 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
         if self._image.channels in (ImageFormat.CH_YUV420, ImageFormat.CH_VIDEOTOOLBOX):
             if self._image.channels == ImageFormat.CH_YUV420 and self.texture:
                 _gl.glActiveTexture(gl.GL_TEXTURE0)
-                _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture.textureY)
+                self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture.textureY)
                 if twotex:
                     _gl.glActiveTexture(gl.GL_TEXTURE1)
-                    _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture_ref.textureY)
+                    self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture_ref.textureY)
                 if self.texture.interlaced_uv:
                     _gl.glActiveTexture(gl.GL_TEXTURE2)
-                    _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture.textureUV)
+                    self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture.textureUV)
                     if twotex:
                         _gl.glActiveTexture(gl.GL_TEXTURE3)
-                        _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture_ref.textureUV)
+                        self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture_ref.textureUV)
                 else:
                     _gl.glActiveTexture(gl.GL_TEXTURE2)
-                    _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture.textureU)
+                    self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture.textureU)
                     _gl.glActiveTexture(gl.GL_TEXTURE4)
-                    _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture.textureV)
+                    self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture.textureV)
                     if twotex:
                         _gl.glActiveTexture(gl.GL_TEXTURE3)
-                        _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture_ref.textureU)
+                        self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture_ref.textureU)
                         _gl.glActiveTexture(gl.GL_TEXTURE5)
-                        _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture_ref.textureV)
+                        self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture_ref.textureV)
             elif self._image.channels == ImageFormat.CH_VIDEOTOOLBOX:
                 _gl.glActiveTexture(gl.GL_TEXTURE0)
-                _gl.glBindTexture(gl.GL_TEXTURE_RECTANGLE, self.texture.textureY)
+                self.bind_display_texture(_gl, gl.GL_TEXTURE_RECTANGLE, self.texture.textureY)
                 _gl.glActiveTexture(gl.GL_TEXTURE1)
-                _gl.glBindTexture(gl.GL_TEXTURE_RECTANGLE, self.texture.textureCbCr)
+                self.bind_display_texture(_gl, gl.GL_TEXTURE_RECTANGLE, self.texture.textureCbCr)
                 _gl.glEnable(gl.GL_TEXTURE_RECTANGLE)
                 if twotex:
                     _gl.glActiveTexture(gl.GL_TEXTURE2)
-                    _gl.glBindTexture(gl.GL_TEXTURE_RECTANGLE, self.texture_ref.textureY)
+                    self.bind_display_texture(_gl, gl.GL_TEXTURE_RECTANGLE, self.texture_ref.textureY)
                     _gl.glActiveTexture(gl.GL_TEXTURE3)
-                    _gl.glBindTexture(gl.GL_TEXTURE_RECTANGLE, self.texture_ref.textureCbCr)
+                    self.bind_display_texture(_gl, gl.GL_TEXTURE_RECTANGLE, self.texture_ref.textureCbCr)
                     _gl.glEnable(gl.GL_TEXTURE_RECTANGLE)
         else:
             if self.texture:
-                _gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture.textureRGB)
+                self.bind_display_texture(_gl, gl.GL_TEXTURE_2D, self.texture.textureRGB)
 
         # draw
         _gl.glDrawArrays(gl.GL_TRIANGLES, 0, 6)

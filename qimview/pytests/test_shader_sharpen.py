@@ -1,5 +1,6 @@
 import sys
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 from OpenGL import GL as gl
@@ -7,12 +8,17 @@ from OpenGL.GL import shaders
 from PySide6 import QtGui, QtWidgets
 
 from qimview.image_viewers.gl_shader_sources import ShaderSources
+from qimview.image_viewers.gl_image_viewer_shaders import GLImageViewerShaders
 from qimview.image_viewers.image_filter_parameters import ImageFilterParameters
 from qimview.image_viewers.image_filter_parameters_gui import ImageFilterParametersGui
 
 
-def render_shader(fragment, image, strength, reference=None, difference=False, cursor=1.0):
+def render_shader(fragment, image, strength, reference=None, difference=False, cursor=1.0,
+                  interpolation=False, output_size=None):
     height, width = image.shape
+    output_width, output_height = output_size or (width, height)
+    viewer = SimpleNamespace(filter_params=ImageFilterParameters())
+    viewer.filter_params.interpolation.value = int(interpolation)
     vertex = """
         #version 330 core
         out vec2 UV;
@@ -37,9 +43,8 @@ def render_shader(fragment, image, strength, reference=None, difference=False, c
         tex = gl.glGenTextures(1)
         textures.append(tex)
         gl.glActiveTexture(gl.GL_TEXTURE0 + unit)
-        gl.glBindTexture(gl.GL_TEXTURE_2D, tex)
+        GLImageViewerShaders.bind_display_texture(viewer, gl, gl.GL_TEXTURE_2D, tex)
         gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
-        gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
         gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA32F, data.shape[1], data.shape[0],
                         0, gl.GL_RGBA, gl.GL_FLOAT, data)
 
@@ -73,17 +78,17 @@ def render_shader(fragment, image, strength, reference=None, difference=False, c
     output = gl.glGenTextures(1)
     gl.glActiveTexture(gl.GL_TEXTURE3)
     gl.glBindTexture(gl.GL_TEXTURE_2D, output)
-    gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA32F, width, height, 0,
+    gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA32F, output_width, output_height, 0,
                     gl.GL_RGBA, gl.GL_FLOAT, None)
     framebuffer = gl.glGenFramebuffers(1)
     gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, framebuffer)
     gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0,
                               gl.GL_TEXTURE_2D, output, 0)
     assert gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == gl.GL_FRAMEBUFFER_COMPLETE
-    gl.glViewport(0, 0, width, height)
+    gl.glViewport(0, 0, output_width, output_height)
     gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
-    result = np.empty((height, width, 4), dtype=np.float32)
-    gl.glReadPixels(0, 0, width, height, gl.GL_RGBA, gl.GL_FLOAT, result)
+    result = np.empty((output_height, output_width, 4), dtype=np.float32)
+    gl.glReadPixels(0, 0, output_width, output_height, gl.GL_RGBA, gl.GL_FLOAT, result)
     gl.glDeleteFramebuffers(1, np.array([framebuffer], dtype=np.uint32))
     gl.glDeleteTextures(np.array(textures + [output], dtype=np.uint32))
     gl.glDeleteVertexArrays(1, np.array([vao], dtype=np.uint32))
@@ -131,6 +136,41 @@ class ShaderSharpenTests(unittest.TestCase):
                 np.testing.assert_allclose(actual - baseline, np.repeat(expected_delta[:, :, None], 3, axis=2), atol=1e-5)
                 flat = np.full((3, 3), 0.4, dtype=np.float32)
                 np.testing.assert_allclose(render_shader(fragment, flat, 2.0), render_shader(fragment, flat, 0.0), atol=1e-6)
+
+    def test_interpolation_only_changes_magnification(self):
+        fragments = (ShaderSources.fragmentShader_RGB, ShaderSources.fragmentShader_YUV420,
+                     ShaderSources.fragmentShader_YUV420_interlaced)
+        image = np.array([[0.2, 0.8], [0.2, 0.8]], dtype=np.float32)
+        for fragment in fragments:
+            with self.subTest(fragment=fragments.index(fragment)):
+                nearest = render_shader(fragment, image, 0.0, output_size=(4, 4))
+                smooth = render_shader(fragment, image, 0.0, interpolation=True, output_size=(4, 4))
+                scale = 1.0 if fragment == ShaderSources.fragmentShader_RGB else 1.1643
+                offset = 0.0 if scale == 1.0 else 0.0625
+                np.testing.assert_allclose(nearest[1, :, 0], (np.array([0.2, 0.2, 0.8, 0.8]) - offset) * scale, atol=1e-5)
+                np.testing.assert_allclose(smooth[1, :, 0], (np.array([0.2, 0.35, 0.65, 0.8]) - offset) * scale, atol=1e-5)
+                large_image = np.tile(np.array([0.2, 0.3, 0.7, 0.8], dtype=np.float32), (4, 1))
+                reduced = render_shader(fragment, large_image, 0.0, output_size=(2, 2))
+                smooth_reduced = render_shader(fragment, large_image, 0.0, interpolation=True, output_size=(2, 2))
+                np.testing.assert_allclose(smooth_reduced, reduced, atol=1e-6)
+
+    def test_interpolation_rebinds_shared_textures(self):
+        viewer = SimpleNamespace(filter_params=ImageFilterParameters())
+        for target in (gl.GL_TEXTURE_2D, gl.GL_TEXTURE_RECTANGLE):
+            with self.subTest(target=target):
+                texture = gl.glGenTextures(1)
+                gl.glBindTexture(target, texture)
+                gl.glTexParameteri(target, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
+                for enabled in (0, 1, 0):
+                    viewer.filter_params.interpolation.value = enabled
+                    GLImageViewerShaders.bind_display_texture(viewer, gl, target, texture)
+                    expected = gl.GL_LINEAR if enabled else gl.GL_NEAREST
+                    self.assertEqual(gl.glGetTexParameteriv(target, gl.GL_TEXTURE_MAG_FILTER), expected)
+                    self.assertEqual(gl.glGetTexParameteriv(target, gl.GL_TEXTURE_MIN_FILTER), gl.GL_NEAREST)
+                    wrap = gl.GL_CLAMP_TO_EDGE if enabled or target == gl.GL_TEXTURE_RECTANGLE else gl.GL_REPEAT
+                    self.assertEqual(gl.glGetTexParameteriv(target, gl.GL_TEXTURE_WRAP_S), wrap)
+                    self.assertEqual(gl.glGetTexParameteriv(target, gl.GL_TEXTURE_WRAP_T), wrap)
+                gl.glDeleteTextures(np.array([texture], dtype=np.uint32))
 
     def test_comparison_sharpens_sources_but_not_differences(self):
         fragments = (ShaderSources.fragmentShader_YUV420_twotex,
