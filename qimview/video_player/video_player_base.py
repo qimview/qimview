@@ -147,9 +147,9 @@ class VideoPlayerBase(QtWidgets.QWidget):
     def _add_playback_position_slider(self, hor_layout):
         # Position slider
         self._play_position = NumericParameter()
-        self._play_position.float_scale = 1000
+        self._play_position.float_scale = 10000 #  Higher scale to handle high FPS like 800
         self.play_position_gui = NumericParameterGui(name="sec:", param=self._play_position)
-        self.play_position_gui.decimals = 3
+        self.play_position_gui.decimals = 4
         self.play_position_gui.set_pressed_callback(self.pause)
         self.play_position_gui.set_released_callback(self.reset_play)
         # Disable video update while moving the slider, only update the label
