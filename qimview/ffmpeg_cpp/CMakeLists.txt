@@ -1,7 +1,7 @@
 
 include(FetchContent)
 
-cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 4.2)
 
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -14,7 +14,7 @@ find_package(Python COMPONENTS Interpreter Development)
 # Install pybind11, which is a header only library
 FetchContent_Declare(pybind11
     GIT_REPOSITORY https://github.com/pybind/pybind11.git
-    GIT_TAG v2.13.1)
+    GIT_TAG v3.1)
 FetchContent_MakeAvailable(pybind11)
 
 MESSAGE(" pybind11_SOURCE_DIR ${pybind11_SOURCE_DIR} pybind11_BINARY_DIR ${pybind11_BINARY_DIR}")
