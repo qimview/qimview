@@ -373,7 +373,7 @@ class VideoPlayerAV(VideoPlayerBase):
             return
         self._frame_provider.set_audio_position(max(0.0, self.play_position))
         self._audio_pending = b""
-        if self._audio_sink.state() == QtMultimedia.QAudio.State.StoppedState:
+        if self._audio_sink.state() == QtMultimedia.QtAudio.State.StoppedState:
             self._audio_output_device = self._audio_sink.start()
         self._audio_timer.start()
 
@@ -390,7 +390,7 @@ class VideoPlayerAV(VideoPlayerBase):
         self._audio_output_device = None
         if (
             self._audio_sink is not None
-            and self._audio_sink.state() != QtMultimedia.QAudio.State.StoppedState
+            and self._audio_sink.state() != QtMultimedia.QtAudio.State.StoppedState
         ):
             self._audio_sink.stop()
         if self._audio_sink is not None:
@@ -402,7 +402,7 @@ class VideoPlayerAV(VideoPlayerBase):
         if not self._audio_enabled or not self._scheduler.is_running or self._audio_sink is None:
             self._audio_timer.stop()
             return
-        if self._audio_sink.state() == QtMultimedia.QAudio.State.StoppedState:
+        if self._audio_sink.state() == QtMultimedia.QtAudio.State.StoppedState:
             self._audio_output_device = self._audio_sink.start()
         if self._audio_output_device is None:
             return
