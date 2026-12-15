@@ -1,7 +1,7 @@
 
 include(FetchContent)
 
-cmake_minimum_required(VERSION 4.2)
+cmake_minimum_required(VERSION 3.2...5.1)
 
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -12,14 +12,25 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 find_package(Python COMPONENTS Interpreter Development)
 
 # Install pybind11, which is a header only library
+if(CMAKE_VERSION VERSION_LESS "3.2.0")
+    SET(PYBIND11_TAG v2.13.1)
+else()
+    SET(PYBIND11_TAG v3.1)
+endif()
+
 FetchContent_Declare(pybind11
     GIT_REPOSITORY https://github.com/pybind/pybind11.git
-    GIT_TAG v3.1)
+    GIT_TAG ${PYBIND11_TAG})
 FetchContent_MakeAvailable(pybind11)
 
 MESSAGE(" pybind11_SOURCE_DIR ${pybind11_SOURCE_DIR} pybind11_BINARY_DIR ${pybind11_BINARY_DIR}")
 
-find_package(FFMPEG COMPONENTS avcodec avdevice avfilter avformat avutil swresample)
+# TODO: Check if there is a way to avoid this condition
+IF (LINUX)
+    find_package(FFMPEG COMPONENTS avcodec avformat avutil swresample)
+else (LINUX)
+    find_package(FFMPEG COMPONENTS avcodec avformat avdevice avfilter avutil swresample)
+endif (LINUX)
 
 if(FFMPEG_FOUND)
 #  FFMPEG_INCLUDE_DIRS  - Include directory necessary for using the required components headers.
