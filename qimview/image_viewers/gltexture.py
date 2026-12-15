@@ -110,6 +110,11 @@ class GLTexture:
 
         # On macOS, bind cgl
         self._cgl : Optional[ctypes.CDLL] = None
+        self._cuda_gl_interop = None
+        self._cuda_bytes_per_sample = 0
+
+    def set_cuda_gl_interop(self, interop) -> None:
+        self._cuda_gl_interop = interop
 
     @property
     def textureY(self):
@@ -232,6 +237,8 @@ class GLTexture:
             self._gl.glDeleteTextures(1, np.array([texture]))
         
     def free_all_textures(self):
+        if self._cuda_gl_interop is not None:
+            self._cuda_gl_interop.release_textures()
         for k in self._texture:
             if self._texture[k] is not None:
                 self.free_texture(self._texture[k])
@@ -408,6 +415,44 @@ class GLTexture:
     def resize_event(self):
         self.free_buffers()
 
+    def create_cuda_texture_gl(self, image: ViewerImage) -> None:
+        if self._cuda_gl_interop is None:
+            raise RuntimeError("CUDA frame received without an initialized CUDA/OpenGL interop context")
+
+        height, width = image.shape
+        bytes_per_sample = image.dtype.itemsize
+        if ((self.width, self.height) != (width, height) or
+                self._cuda_bytes_per_sample != bytes_per_sample or
+                self._texture['Y'] is None or self._texture['UV'] is None):
+            self.free_all_textures()
+            self._texture['Y'] = self.new_texture()
+            self.bind(self._texture['Y'])
+            self._gl.glTexImage2D(
+                gl.GL_TEXTURE_2D, 0,
+                gl.GL_R8 if bytes_per_sample == 1 else gl.GL_R16,
+                width, height, 0, gl.GL_RED,
+                gl.GL_UNSIGNED_BYTE if bytes_per_sample == 1 else gl.GL_UNSIGNED_SHORT,
+                None)
+
+            self._texture['UV'] = self.new_texture()
+            self.bind(self._texture['UV'])
+            self._gl.glTexImage2D(
+                gl.GL_TEXTURE_2D, 0,
+                gl.GL_RG8 if bytes_per_sample == 1 else gl.GL_RG16,
+                width // 2, height // 2, 0, gl.GL_RG,
+                gl.GL_UNSIGNED_BYTE if bytes_per_sample == 1 else gl.GL_UNSIGNED_SHORT,
+                None)
+            self.width, self.height = width, height
+            self._cuda_bytes_per_sample = bytes_per_sample
+
+        frame = image._cuda_frame
+        self.interlaced_uv = True
+        self._cuda_gl_interop.upload(
+            frame.getDataAddress(0), frame.getDataAddress(1),
+            frame.getLinesize(0), frame.getLinesize(1),
+            width, height, bytes_per_sample,
+            self._texture['Y'], self._texture['UV'])
+
     def check_cgl_binding(self):
         """
         Check that we can bind the IOSurface texture with CGL functions, 
@@ -434,6 +479,11 @@ class GLTexture:
 
     def create_texture_gl(self, image: ViewerImage, h_min: int = 0, h_max: int = -1, use_PBO:bool = False):
         """ Create an OpenGL texture from a ViewerImage using OpenGL functions """
+        if image.cudaMode():
+            self.create_cuda_texture_gl(image)
+            return
+        if self._cuda_gl_interop is not None:
+            self._cuda_gl_interop.release_textures()
         # Copy to temporary textures
         height, width = image.shape[:2]
         if h_max == -1:

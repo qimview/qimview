@@ -28,14 +28,18 @@ class VideoFrameBufferCpp(VideoFrameBufferBase):
     def __init__(self, decoder: decode_lib.VideoDecoder, maxsize = VideoConfig.framebuffer_max_size):
         super().__protocol_init__(maxsize)
         self._decoder : decode_lib.VideoDecoder = decoder
+        self._cuda_gl_interop_enabled = False
+
+    def set_cuda_gl_interop(self, enabled: bool) -> None:
+        self._cuda_gl_interop_enabled = enabled
 
     def decodeNextFrame(self):
         # On macOS: avoid GPU→CPU transfer so IOSurface interop can be used.
         # On other platforms (or when not using hw decode): convert to CPU memory.
-        convert = not _HW_ZERO_COPY
+        convert = not (_HW_ZERO_COPY or self._cuda_gl_interop_enabled)
         res = self._decoder.nextFrame(convert=convert)
         if res !=0: return None
-        f = self._decoder.getFrame()
+        f = self._decoder.getFrame() if convert else self._decoder.getFrameCopy()
         return f
 
     def resetDecoder(self) -> None:

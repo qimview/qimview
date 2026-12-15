@@ -280,11 +280,17 @@ namespace AV
       _codec_ctx->thread_type  = type;
     }
 
-    int CodecContext::initHw(const enum AVHWDeviceType type)
+    int CodecContext::initHw(const enum AVHWDeviceType type, const char* device,
+                             bool use_current_context)
     {
       int err = 0;
       AVBufferRef* ctx;
-      if ((err = av_hwdevice_ctx_create(&ctx, type, NULL, NULL, 0)) < 0) 
+      AVDictionary* options = nullptr;
+      if (use_current_context && av_dict_set(&options, "current_ctx", "1", 0) < 0)
+        throw AVException("Failed to configure the current CUDA context");
+      err = av_hwdevice_ctx_create(&ctx, type, device, options, 0);
+      av_dict_free(&options);
+      if (err < 0)
         throw AVException("Failed to create specified HW device.");
       _codec_ctx->hw_device_ctx = av_buffer_ref(ctx);
 
@@ -358,6 +364,22 @@ namespace AV
     Frame::~Frame()
     {
       av_frame_free(&_frame);
+    }
+
+    std::unique_ptr<Frame> Frame::clone() const
+    {
+      auto copy = std::make_unique<Frame>();
+      const int ret = av_frame_ref(copy->_frame, _frame);
+      if (ret < 0)
+        throw AVException("Failed to reference decoded frame: " + averror2str(ret));
+      return copy;
+    }
+
+    uintptr_t Frame::getDataAddress(const int& channel) const
+    {
+      if (channel < 0 || channel >= AV_NUM_DATA_POINTERS)
+        throw AVException("Frame data channel is out of range");
+      return reinterpret_cast<uintptr_t>(_frame->data[channel]);
     }
 
     /**
@@ -582,7 +604,9 @@ namespace AV {
 
 bool AV::VideoDecoder::check_hw_device(
         const char* device_type_name,
-        const AVCodec *codec
+  const AVCodec *codec,
+  bool use_cuda_current_context,
+  int cuda_device_index
 )
 {
     AVHWDeviceType hw_device_type = AV_HWDEVICE_TYPE_NONE;
@@ -616,7 +640,23 @@ bool AV::VideoDecoder::check_hw_device(
     if (_use_hw) {
       // Use lambda to create a callback that captures hw_pix_fmt
       _codec_ctx.get()->get_format = [](AVCodecContext *ctx, const enum AVPixelFormat *pix_fmts) {return AV::HW::get_hw_format(ctx, pix_fmts, hw_pix_fmt); };
-      _codec_ctx.initHw(hw_device_type);
+      const char* device = nullptr;
+      std::string device_name;
+      bool use_current_context = false;
+#ifdef QIMVIEW_ENABLE_CUDA_GL_INTEROP
+      if (hw_device_type == AV_HWDEVICE_TYPE_CUDA) {
+        if (use_cuda_current_context)
+          use_current_context = true;
+        if (cuda_device_index >= 0) {
+          device_name = std::to_string(cuda_device_index);
+          device = device_name.c_str();
+        }
+      }
+#else
+      if (use_cuda_current_context)
+        throw AVException("CUDA/OpenGL interop was not enabled when decode_video_py was built");
+#endif
+  _codec_ctx.initHw(hw_device_type, device, use_current_context);
     }
     return true;
 }
@@ -627,7 +667,9 @@ bool AV::VideoDecoder::open(
         const int&  video_stream_index,
         const int&  num_threads,
   const std::string&  thread_type, // should be "SLICE" or "FRAME"
-  bool enable_audio
+  bool enable_audio,
+  bool use_cuda_current_context,
+  int cuda_device_index
         )
 {
   try {
@@ -652,7 +694,10 @@ bool AV::VideoDecoder::open(
     AVStream *video = _format_ctx.get()->streams[_stream_index];
     _codec_ctx.initFromParam(video->codecpar);
 
-    bool res = check_hw_device(device_type_name, codec);
+    _use_cuda_current_context = use_cuda_current_context;
+    _cuda_device_index = cuda_device_index;
+    bool res = check_hw_device(device_type_name, codec,
+                   _use_cuda_current_context, _cuda_device_index);
     if (!res) return false;
     if (thread_type == "FRAME")
         _codec_ctx.setThreading(num_threads, FF_THREAD_FRAME);
@@ -1054,6 +1099,13 @@ AV::Frame* AV::VideoDecoder::getFrame() const
 {
 //   std::cout << "AV::VideoDecoder::getFrame() " << _current_frame << "  " << _current_frame->get() << std::endl;
   return _current_frame;
+}
+
+std::unique_ptr<AV::Frame> AV::VideoDecoder::getFrameCopy() const
+{
+  if (_current_frame == nullptr)
+    return nullptr;
+  return _current_frame->clone();
 }
 
 AVPixelFormat AV::VideoDecoder::hw_pix_fmt = AV_PIX_FMT_NONE;

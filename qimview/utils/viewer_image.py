@@ -82,6 +82,8 @@ class ViewerImage:
 
         # Zero-copy path: on macOS with VideoToolbox, bind IOSurface directly as GL texture
         self._surface_handle : Optional[ctypes.c_void_p] = None
+        self._cuda_frame = None
+        self._cuda_shape : Optional[Tuple[int, int]] = None
 
     def setIOSurface(self, surface_handle: int, width: int, height: int):
         self._surface_handle = surface_handle
@@ -90,10 +92,19 @@ class ViewerImage:
     def ioSurfaceMode(self) -> bool:
         return self._surface_handle is not None
 
+    def set_cuda_frame(self, frame, width: int, height: int):
+        self._cuda_frame = frame
+        self._cuda_shape = (height, width)
+
+    def cudaMode(self) -> bool:
+        return self._cuda_frame is not None
+
     @property    
     def shape(self) -> Tuple[int, int]:
         if self._surface_handle is not None:
             return self._shape
+        elif self._cuda_frame is not None:
+            return self._cuda_shape
         elif self._data is not None:
             return self._data.shape
         else:
@@ -102,6 +113,8 @@ class ViewerImage:
     @property    
     def dtype(self) -> np.dtype:
         if self._surface_handle is not None:
+            return np.uint8 if self.precision <= 8 else np.uint16
+        elif self._cuda_frame is not None:
             return np.uint8 if self.precision <= 8 else np.uint16
         elif self._data is not None:
             return self._data.dtype

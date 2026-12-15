@@ -2,6 +2,9 @@
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 #include "decode_video.hpp"
+#ifdef QIMVIEW_ENABLE_CUDA_GL_INTEROP
+#include "cuda_gl_interop.hpp"
+#endif
 #include <string> 
 
 namespace py = pybind11;
@@ -373,6 +376,13 @@ PYBIND11_MODULE(decode_video_py, m) {
     .def                  ("getData",     &AV::Frame::getData, "get frame data", ARG(channel), ARG(height), ARG(width)
                                          , ARG(verbose) = false)
     .def                  ("getFormat",             &AV::Frame::getFormat)
+    .def                  ("getSoftwareFormat",     &AV::Frame::getSoftwareFormat,
+                           "Return the software pixel format backing a hardware frame")
+    .def                  ("getDataAddress",        &AV::Frame::getDataAddress,
+                           "Return a frame plane address; for CUDA frames this is a device address",
+                           ARG(channel))
+    .def                  ("clone",                 &AV::Frame::clone,
+                           "Create an owned AVFrame reference that keeps its buffers alive")
     .def                  ("getShape",              &AV::Frame::getShape)
     .def                  ("getLinesizeAll",        &AV::Frame::getLinesizeAll)
     .def                  ("getLinesize",           &AV::Frame::getLinesize)
@@ -396,6 +406,23 @@ PYBIND11_MODULE(decode_video_py, m) {
     .def("get", &AV::CodecContext::get, py::return_value_policy::reference)
     ;
 
+#ifdef QIMVIEW_ENABLE_CUDA_GL_INTEROP
+  py::class_<CudaGLInterop>(m, "CudaGLInterop")
+    .def(py::init<>())
+    .def("initialize", &CudaGLInterop::initialize)
+    .def("device_index", &CudaGLInterop::deviceIndex)
+    .def("make_current", &CudaGLInterop::makeCurrent)
+    .def("upload", &CudaGLInterop::upload,
+         ARG(y_address), ARG(uv_address), ARG(y_pitch), ARG(uv_pitch),
+         ARG(width), ARG(height), ARG(bytes_per_sample), ARG(y_texture), ARG(uv_texture))
+    .def("release_textures", &CudaGLInterop::releaseTextures)
+    .def("close", &CudaGLInterop::close)
+    ;
+  m.attr("CUDA_GL_INTEROP_AVAILABLE") = true;
+#else
+  m.attr("CUDA_GL_INTEROP_AVAILABLE") = false;
+#endif
+
   py::class_<AV::VideoDecoder>(m, "VideoDecoder")
     .def(py::init<const int&>(), ARG(nb_frames)=int(8)) // constructor
     .def("open",             &AV::VideoDecoder::open, "Open decoder", 
@@ -404,9 +431,13 @@ PYBIND11_MODULE(decode_video_py, m) {
             ARG(video_stream_index) = -1,
             ARG(num_threads) = 4,
             ARG(thread_type) = "FRAME",
-            ARG(enable_audio) = true)
+            ARG(enable_audio) = true,
+            ARG(use_cuda_current_context) = false,
+            ARG(cuda_device_index) = -1)
     .def("nextFrame",        &AV::VideoDecoder::nextFrame, "Decode next video frame", ARG(convert) = true)
     .def("getFrame",         &AV::VideoDecoder::getFrame, py::return_value_policy::reference)
+    .def("getFrameCopy",     &AV::VideoDecoder::getFrameCopy,
+         "Return an owned reference to the current decoded frame")
     .def("seek",             &AV::VideoDecoder::seek)
     .def("seek_file",        &AV::VideoDecoder::seek_file)
     .def("getStream",        &AV::VideoDecoder::getStream, "Get stream", ARG(idx) = -1, py::return_value_policy::reference)

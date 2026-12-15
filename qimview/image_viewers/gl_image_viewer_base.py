@@ -41,6 +41,7 @@ class GLImageViewerBase(ImageViewer, QOpenGLWidget, ):
         print(f'version is {_format.version()}')
 
         self.texture     : GLTexture | None = None
+        self._cuda_gl_interop = None
         # YUV texture of reference image
         self.texture_ref : GLTexture | None = None
         self.opengl_debug = True
@@ -168,6 +169,11 @@ class GLImageViewerBase(ImageViewer, QOpenGLWidget, ):
             res = self.setTexture(use_crop, texture_ref, use_PBO=use_PBO)
         if not res: print("setTexture() returned False")
 
+    def set_cuda_gl_interop(self, interop) -> None:
+        self._cuda_gl_interop = interop
+        if self.texture is not None:
+            self.texture.set_cuda_gl_interop(interop)
+
     def synchronize_data(self, other_viewer):
         super(GLImageViewerBase, self).synchronize_data(other_viewer)
         other_viewer.cursor_imx_ratio = self.cursor_imx_ratio
@@ -234,6 +240,8 @@ class GLImageViewerBase(ImageViewer, QOpenGLWidget, ):
                 h_min = 0
                 h_max = self._image.shape[0]
             # print(f"{h_min=} {h_max=}")
+
+        self.texture.set_cuda_gl_interop(self._cuda_gl_interop)
 
         self.print_log("cursor ratio {} {}".format(self.cursor_imx_ratio, self.cursor_imy_ratio))
 

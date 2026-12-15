@@ -146,6 +146,17 @@ class VideoFrame:
                 dtype, prec, hasUV = np.uint8, 8, False
             case decode_lib.AVPixelFormat.AV_PIX_FMT_NV12:
                 dtype, prec, hasUV = np.uint8, 8, True
+            case decode_lib.AVPixelFormat.AV_PIX_FMT_CUDA:
+                software_format = self._frame.getSoftwareFormat()
+                match software_format:
+                    case decode_lib.AVPixelFormat.AV_PIX_FMT_NV12:
+                        dtype, prec, hasUV = np.uint8, 8, True
+                    case decode_lib.AVPixelFormat.AV_PIX_FMT_P010LE:
+                        dtype, prec, hasUV = np.uint16, 16, True
+                    case _:
+                        raise RuntimeError(
+                            f"CUDA frame software format {software_format} is not supported"
+                        )
             case decode_lib.AVPixelFormat.AV_PIX_FMT_VIDEOTOOLBOX:
                 dtype, prec, hasUV = np.uint8, 8, True
                 if self.videotoolbox_is_10bit():
@@ -156,6 +167,9 @@ class VideoFrame:
         if fmt == decode_lib.AVPixelFormat.AV_PIX_FMT_VIDEOTOOLBOX:
             im = ViewerImage(None, channels = ImageFormat.CH_VIDEOTOOLBOX, precision=prec)
             im.setIOSurface(self._frame.getIOSurface(), width, height)
+        elif fmt == decode_lib.AVPixelFormat.AV_PIX_FMT_CUDA:
+            im = ViewerImage(None, channels = ImageFormat.CH_YUV420, precision=prec)
+            im.set_cuda_frame(self._frame, width, height)
         else:
             # Create numpy array from Y and UV
             self.memY,Y  = getArray(self._frame, 0, height, width, dtype)

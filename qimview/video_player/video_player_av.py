@@ -163,6 +163,7 @@ class VideoPlayerAV(VideoPlayerBase):
         self._video_stream_number : int                 = 0
         self._basename            : str                 = "none"
         self._initialized         : bool                = False
+        self._cuda_gl_interop = None
         self._compare_players     : list[VideoPlayerAV] = []
         self._compare_idx         : int                 = 0 # index of the video to compare within the _compare_players list
         self._compare_timeshift   : list[float]         = [] # time shift for each comparing player
@@ -504,8 +505,14 @@ class VideoPlayerAV(VideoPlayerBase):
         self._initialized = False
         # Reset textures if used
         if self.viewer_class is GLImageViewerShaders:
-            if self.widget.texture:     self.widget.texture.reset()
-            if self.widget.texture_ref: self.widget.texture_ref.reset()
+            if self._cuda_gl_interop is not None:
+                self.widget.makeCurrent()
+            try:
+                if self.widget.texture:     self.widget.texture.reset()
+                if self.widget.texture_ref: self.widget.texture_ref.reset()
+            finally:
+                if self._cuda_gl_interop is not None:
+                    self.widget.doneCurrent()
 
     def set_pause(self):
         """ Method called from scheduler """
@@ -665,6 +672,26 @@ class VideoPlayerAV(VideoPlayerBase):
 
     def closeEvent(self, event):
         self._stop_audio()
+        if self._cuda_gl_interop is not None:
+            self._scheduler.pause()
+            frame_buffer = self._frame_provider.frame_buffer
+            if frame_buffer is not None:
+                frame_buffer.clear_frames()
+            self._frame_provider._frame = None
+            self._frame_provider._frame_buffer = None
+            self._frame_provider._container = None
+            self._container = None
+            self._im = None
+            if isinstance(self.widget, GLImageViewerShaders):
+                self.widget.makeCurrent()
+                try:
+                    if self.widget.texture is not None:
+                        self.widget.texture.reset()
+                    self.widget.set_cuda_gl_interop(None)
+                    self._cuda_gl_interop.close()
+                finally:
+                    self.widget.doneCurrent()
+            self._cuda_gl_interop = None
         # Save event list
         if self.event_recorder is not None:
             self.event_recorder.save_screen(self.widget)
@@ -720,6 +747,41 @@ class VideoPlayerAV(VideoPlayerBase):
         else:
             self.display_frame_RGB(frame)
 
+    def _initialize_cuda_gl_interop(self) -> tuple[bool, int]:
+        if (not self._use_decode_video_py or self._codec != "cuda" or
+                not getattr(decode_lib, "CUDA_GL_INTEROP_AVAILABLE", False) or
+                not isinstance(self.widget, GLImageViewerShaders)):
+            return False, -1
+
+        if self._cuda_gl_interop is not None:
+            try:
+                self.widget.makeCurrent()
+                self._cuda_gl_interop.make_current()
+                return True, self._cuda_gl_interop.device_index()
+            except Exception as error:
+                print_warning(f"CUDA/OpenGL interop context reuse failed: {error}")
+                return False, -1
+            finally:
+                self.widget.doneCurrent()
+
+        interop = decode_lib.CudaGLInterop()
+        try:
+            self.widget.makeCurrent()
+            if not self.widget.isValid():
+                raise RuntimeError("The video OpenGL context is not ready")
+            device_index = interop.initialize()
+            interop.make_current()
+            self.widget.set_cuda_gl_interop(interop)
+            self._cuda_gl_interop = interop
+            return True, device_index
+        except Exception as error:
+            self.widget.set_cuda_gl_interop(None)
+            interop.close()
+            print_warning(f"CUDA/OpenGL interop unavailable; using CPU frame transfer: {error}")
+            return False, -1
+        finally:
+            self.widget.doneCurrent()
+
     def init_video_av(self):
         """ Initialize the container and frame generator """
         if not self._initialized:
@@ -739,6 +801,7 @@ class VideoPlayerAV(VideoPlayerBase):
                 self._container.close()
             del self._container
             self._container = None
+        use_cuda_gl_interop, cuda_device_index = self._initialize_cuda_gl_interop()
         if self._use_decode_video_py:
             if self._codec == 'auto':
                 device_type = get_best_device(self._filename, nb_frames=4)
@@ -750,10 +813,16 @@ class VideoPlayerAV(VideoPlayerBase):
             self._container.open(self._filename, device_type, self._video_stream_number,
                                  num_threads=VideoConfig.decoder_thread_count,
                                  thread_type=VideoConfig.decoder_thread_type,
-                                 enable_audio=self._audio_enabled)
+                                 enable_audio=self._audio_enabled,
+                                 use_cuda_current_context=use_cuda_gl_interop,
+                                 cuda_device_index=cuda_device_index)
         else:
             self._container = av.open(self._filename)
         self._frame_provider.set_input_container(self._container, self._video_stream_number)
+        if self._use_decode_video_py and self._frame_provider.frame_buffer is not None:
+            set_cuda_interop = getattr(self._frame_provider.frame_buffer, "set_cuda_gl_interop", None)
+            if set_cuda_interop is not None:
+                set_cuda_interop(use_cuda_gl_interop)
         self._audio_available = (
             self._audio_enabled
             and self._use_decode_video_py

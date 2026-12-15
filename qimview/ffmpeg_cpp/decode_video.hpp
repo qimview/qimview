@@ -12,6 +12,9 @@ extern "C" {
 #include <libavutil/imgutils.h>
 #include <libavutil/pixfmt.h>
 #include <libswresample/swresample.h>
+#ifdef QIMVIEW_ENABLE_CUDA_GL_INTEROP
+#include <libavutil/hwcontext_cuda.h>
+#endif
 }
 
 #ifdef __APPLE__
@@ -31,6 +34,7 @@ extern "C" {
 #include <mutex>
 #include <vector>
 #include <atomic>
+#include <memory>
 
 namespace py = pybind11;
 
@@ -97,7 +101,8 @@ namespace AV
     AVCodecContext* get() { return _codec_ctx; }
     int initFromParam(const AVCodecParameters* params);
     void setThreading( int count=8, int type = FF_THREAD_FRAME);
-    int initHw(const enum AVHWDeviceType type);
+    int initHw(const enum AVHWDeviceType type, const char* device = nullptr,
+           bool use_current_context = false);
     void open(const AVCodec* codec, AVDictionary** options=nullptr);
     std::pair<int,int> receiveFrame(const AVPacket* pkt, AVFrame* frame, bool send_packet=true);
 
@@ -145,6 +150,16 @@ namespace AV
     }
 
     AVPixelFormat getFormat() { return (AVPixelFormat) _frame->format;  }
+
+    AVPixelFormat getSoftwareFormat() const {
+      if (_frame->hw_frames_ctx == nullptr)
+        return (AVPixelFormat)_frame->format;
+      auto* hw_frames = reinterpret_cast<AVHWFramesContext*>(_frame->hw_frames_ctx->data);
+      return hw_frames != nullptr ? hw_frames->sw_format : (AVPixelFormat)_frame->format;
+    }
+
+    uintptr_t getDataAddress(const int& channel) const;
+    std::unique_ptr<Frame> clone() const;
 
     std::vector<int> getLinesizeAll() const {
       std::vector<int> res;
@@ -249,6 +264,7 @@ namespace AV {
       _audio_stream_index(-1),
       _framenum(0),
       _current_frame_idx(0),
+      _current_frame(nullptr),
       _audio_frame(nullptr),
       _swr_ctx(nullptr),
       _audio_enabled(false),
@@ -281,11 +297,15 @@ namespace AV {
         swr_free(&_swr_ctx);
     }
 
-    bool check_hw_device(const char* device_type_name, const AVCodec *codec);
+    bool check_hw_device(const char* device_type_name, const AVCodec *codec,
+               bool use_cuda_current_context = false,
+               int cuda_device_index = -1);
     bool open(  const char* filename, const char* device_type_name = nullptr, 
                 const int& video_stream_index=-1, const int& num_threads = 4,
                 const std::string&  thread_type = "FRAME",
-                bool enable_audio = true);
+                bool enable_audio = true,
+                bool use_cuda_current_context = false,
+                int cuda_device_index = -1);
     bool seek(int64_t timestamp);
     bool seek_file(int64_t timestamp);
     int  nextFrame(bool convert=true);
@@ -294,6 +314,7 @@ namespace AV {
     int get_nb_frames() { return _nb_frames; }
 
     AV::Frame* getFrame() const;
+    std::unique_ptr<AV::Frame> getFrameCopy() const;
 
     AVStream* getStream( int idx=-1)
     { 
@@ -343,6 +364,8 @@ namespace AV {
     int               _nb_frames;
     std::vector<AV::Frame*> _frames;
     bool              _use_hw;
+    bool              _use_cuda_current_context = false;
+    int               _cuda_device_index = -1;
     AV::Frame         _gpu_frame;
     int               _current_frame_idx;
     AV::Packet        _packet;
