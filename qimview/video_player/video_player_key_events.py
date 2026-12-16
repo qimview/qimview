@@ -270,7 +270,7 @@ class VideoPlayerKeyEvents:
             
             def _add_shift_slider(self, hor_layout):
                 # Position slider
-                self._shift = NumericParameter(_range=[-3000,3000])
+                self._shift = NumericParameter(_range=[-10000,10000])
                 self._shift.float_scale = 1000
                 self._shift_gui = NumericParameterGui(name="sec:", param=self._shift)
                 self._shift_gui.decimals = 3
