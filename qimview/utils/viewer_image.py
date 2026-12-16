@@ -84,9 +84,11 @@ class ViewerImage:
 
         # Zero-copy path: on macOS with VideoToolbox, bind IOSurface directly as GL texture
         self._surface_handle : Optional[ctypes.c_void_p] = None
+        self._surface_frame = None
 
-    def setIOSurface(self, surface_handle: int, width: int, height: int):
+    def setIOSurface(self, surface_handle: int, width: int, height: int, frame=None):
         self._surface_handle = surface_handle
+        self._surface_frame = frame
         self._shape = (height, width)
 
     def ioSurfaceMode(self) -> bool:

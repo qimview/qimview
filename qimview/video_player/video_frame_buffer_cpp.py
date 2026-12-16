@@ -36,6 +36,8 @@ class VideoFrameBufferCpp(VideoFrameBufferBase):
         res = self._decoder.nextFrame(convert=convert)
         if res !=0: return None
         f = self._decoder.getFrame()
+        if _HW_ZERO_COPY and self._decoder.useHw():
+            f = f.clone()
         return f
 
     def resetDecoder(self) -> None:

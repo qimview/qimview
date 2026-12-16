@@ -1,6 +1,8 @@
 import unittest
 import os
 import tempfile
+import gc
+import weakref
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock, patch
@@ -11,10 +13,122 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 from qimview.image_viewers.multi_view import MultiView, ViewerType
+from qimview.image_viewers.gl_image_viewer_base import GLImageViewerBase
 from qimview.video_player.video_player_av import VideoPlayerAV
 from qimview.video_player.video_player_base import VideoPlayerBase
 from qimview.video_player.video_scheduler import VideoScheduler
 from qimview.video_player.video_frame_provider_cpp import VideoFrameProviderCpp
+from qimview.video_player.video_frame_buffer_cpp import VideoFrameBufferCpp
+from qimview.video_player.video_frame import VideoFrame
+from qimview.utils.viewer_image import ViewerImage
+import decode_video_py as decode_lib
+
+
+class ZeroCopyFrameTests(unittest.TestCase):
+    def test_ffmpeg_frame_reference_survives_decoder_reuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'frames.avi')
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 5, (32, 32))
+            if not writer.isOpened():
+                self.skipTest('OpenCV cannot create an MJPEG video')
+            for value in (20, 60, 100, 140, 180):
+                writer.write(np.full((32, 32, 3), value, dtype=np.uint8))
+            writer.release()
+            decoder = decode_lib.VideoDecoder(2)
+            self.assertTrue(decoder.open(path, None, 0, 1, 'FRAME', False))
+            self.assertEqual(decoder.nextFrame(), 0)
+            frame = decoder.getFrame().clone()
+            pts = frame.pts
+            pixels = bytes(frame.getData(0, 32, frame.getLinesize(0)))
+            for _ in range(3):
+                self.assertEqual(decoder.nextFrame(), 0)
+            self.assertNotEqual(decoder.getFrame().pts, pts)
+            self.assertEqual(frame.pts, pts)
+            self.assertEqual(bytes(frame.getData(0, 32, frame.getLinesize(0))), pixels)
+            del decoder
+            gc.collect()
+            self.assertEqual(frame.pts, pts)
+            self.assertEqual(bytes(frame.getData(0, 32, frame.getLinesize(0))), pixels)
+
+    def test_hardware_frame_is_owned_only_in_zero_copy_mode(self):
+        decoder = MagicMock()
+        frame = decoder.getFrame.return_value
+        buffer = VideoFrameBufferCpp(decoder)
+        for zero_copy, hardware, should_clone in ((True, True, True), (True, False, False),
+                                                   (False, True, False)):
+            with self.subTest(zero_copy=zero_copy, hardware=hardware):
+                decoder.reset_mock()
+                decoder.nextFrame.return_value = 0
+                decoder.useHw.return_value = hardware
+                with patch('qimview.video_player.video_frame_buffer_cpp._HW_ZERO_COPY', zero_copy):
+                    result = buffer.decodeNextFrame()
+                self.assertIs(result, frame.clone.return_value if should_clone else frame)
+                decoder.nextFrame.assert_called_once_with(convert=not zero_copy)
+                self.assertEqual(frame.clone.call_count, int(should_clone))
+
+    def test_iosurface_image_retains_frame(self):
+        frame = MagicMock()
+        frame.getFormat.return_value = decode_lib.AVPixelFormat.AV_PIX_FMT_VIDEOTOOLBOX
+        frame.getLinesizeAll.return_value = []
+        frame.getShape.return_value = (64, 128)
+        frame.getIOSurface.return_value = 123
+        frame_ref = weakref.ref(frame)
+        with patch.object(VideoFrame, 'videotoolbox_is_10bit', return_value=False):
+            image = VideoFrame(frame)._libFrameToViewer()
+        del frame
+        gc.collect()
+        self.assertIsNotNone(frame_ref())
+        self.assertTrue(image.ioSurfaceMode())
+        self.assertEqual(image.shape, (64, 128))
+        del image
+        gc.collect()
+        self.assertIsNone(frame_ref())
+
+    def test_iosurface_draw_finishes_before_return(self):
+        surface = ViewerImage()
+        surface.setIOSurface(123, 128, 64)
+        normal = ViewerImage(np.zeros((64, 128), dtype=np.uint8))
+        for image, reference, should_finish in ((surface, None, True), (normal, surface, True),
+                                                  (normal, None, False)):
+            with self.subTest(surface=image.ioSurfaceMode(), reference=reference is not None):
+                viewer = MagicMock()
+                viewer.isValid.return_value = True
+                viewer.isVisible.return_value = True
+                viewer.trace_calls = False
+                viewer._image = image
+                viewer._image_ref = reference
+                viewer._show_text = False
+                viewer.show_histogram = False
+                viewer.show_cursor = False
+                viewer._show_overlap = False
+                viewer.gl_paint_callbacks = {}
+                viewer.gl_nonnative_paint_callbacks = {}
+                with patch('qimview.image_viewers.gl_image_viewer_base.QtGui.QPainter'), \
+                     patch('qimview.image_viewers.gl_image_viewer_base.gl') as gl:
+                    GLImageViewerBase.paintAll(viewer, make_current=False)
+                self.assertEqual(gl.glFinish.call_count, int(should_finish))
+
+    def test_paint_retains_replaced_surface_until_gpu_finishes(self):
+        viewer = MagicMock()
+        viewer.isValid.return_value = True
+        viewer.trace_calls = False
+        viewer._image = ViewerImage()
+        viewer._image.setIOSurface(123, 128, 64)
+        image_ref = weakref.ref(viewer._image)
+        viewer._image_ref = None
+        viewer._show_text = False
+        viewer.show_histogram = False
+        viewer.show_cursor = False
+        viewer._show_overlap = False
+        viewer.gl_nonnative_paint_callbacks = {}
+        viewer.gl_paint_callbacks = {'replace': lambda _: setattr(viewer, '_image', None)}
+        with patch('qimview.image_viewers.gl_image_viewer_base.QtGui.QPainter'), \
+             patch('qimview.image_viewers.gl_image_viewer_base.gl') as gl:
+            gl.glFinish.side_effect = lambda: self.assertIsNotNone(image_ref())
+            GLImageViewerBase.paintAll(viewer, make_current=False)
+            gl.glFinish.assert_called_once()
+        gc.collect()
+        self.assertIsNone(image_ref())
 
 
 class ComparisonPlayer:

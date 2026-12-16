@@ -360,6 +360,14 @@ namespace AV
       av_frame_free(&_frame);
     }
 
+    std::unique_ptr<Frame> Frame::clone() const
+    {
+      auto result = std::make_unique<Frame>();
+      if (av_frame_ref(result->_frame, _frame) < 0)
+        throw AVException("Failed to reference AVFrame.");
+      return result;
+    }
+
     /**
       if the current frame is of hw_pix_format, convert it to CPU frame in the cpu_frame argument variable
       return the converted or initial frame pointer

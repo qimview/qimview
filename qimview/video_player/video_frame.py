@@ -155,7 +155,7 @@ class VideoFrame:
 
         if fmt == decode_lib.AVPixelFormat.AV_PIX_FMT_VIDEOTOOLBOX:
             im = ViewerImage(None, channels = ImageFormat.CH_VIDEOTOOLBOX, precision=prec)
-            im.setIOSurface(self._frame.getIOSurface(), width, height)
+            im.setIOSurface(self._frame.getIOSurface(), width, height, self._frame)
         else:
             # Create numpy array from Y and UV
             self.memY,Y  = getArray(self._frame, 0, height, width, dtype)

@@ -369,6 +369,7 @@ PYBIND11_MODULE(decode_video_py, m) {
 
   py::class_<AV::Frame>(m, "Frame")
     .def                  (py::init<>()) // constructor
+    .def                  ("clone",       &AV::Frame::clone)
     .def                  ("get",         &AV::Frame::get, py::return_value_policy::reference)
     .def                  ("getData",     &AV::Frame::getData, "get frame data", ARG(channel), ARG(height), ARG(width)
                                          , ARG(verbose) = false)

@@ -277,6 +277,8 @@ class GLImageViewerBase(ImageViewer, QOpenGLWidget, ):
                 return
         # No need for makeCurrent() since it is called from PaintGL() only ?
         if make_current: self._makeCurrent()
+        painted_image = self._image
+        painted_reference = self._image_ref
         painter = QtGui.QPainter()
         painter.begin(self)
         painter.beginNativePainting()
@@ -304,6 +306,9 @@ class GLImageViewerBase(ImageViewer, QOpenGLWidget, ):
         except Exception as e:
             self.print_log(" failed paintGL {}".format(e))
             traceback.print_exc()
+        finally:
+            if painted_image.ioSurfaceMode() or (painted_reference and painted_reference.ioSurfaceMode()):
+                gl.glFinish()
         painter.endNativePainting()
         # status = _gl.glGetError()
 

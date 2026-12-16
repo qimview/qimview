@@ -31,6 +31,7 @@ extern "C" {
 #include <mutex>
 #include <vector>
 #include <atomic>
+#include <memory>
 
 namespace py = pybind11;
 
@@ -111,6 +112,7 @@ namespace AV
   public:
     Frame();
     ~Frame();
+    std::unique_ptr<Frame> clone() const;
     AVFrame* get() { 
         return _frame; 
     }
