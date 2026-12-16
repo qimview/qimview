@@ -101,7 +101,10 @@ class VideoFrameProviderBase(Protocol[FRAMETYPE, DECODERTYPE]):
 
     def set_input_container(self, container: DECODERTYPE, video_stream_number=0):
         self._container = container
-        print(f"set_input_container() gop_size= {self._container.get_codec_ctx().get().gop_size}")
+        try:
+            print(f"set_input_container() gop_size= {self._container.get_codec_ctx().get().gop_size}")
+        except Exception as e:
+            print(f"Error get gop_size: {e}")
         assert self._container is not None, "No decoder" 
         
         video_streams = self.get_video_streams()

@@ -443,7 +443,7 @@ class GLTexture:
             h_max = min(h_max, height)
         h_min = min(h_min, h_max-1)
         match image.channels:
-            case ImageFormat.CH_YUV420:
+            case ImageFormat.CH_YUV420 | ImageFormat.CH_YUV422:
                 gl_type = self._gl_types[image.data.dtype.name]
                 # TODO: check if this condition is sufficient
                 LUM = gl.GL_RED # GL_LUMINANCE is invalid with R8/R16 on NVIDIA
@@ -466,7 +466,10 @@ class GLTexture:
                             format_uv = gl.GL_R8
                 
                 w, h = width, height
-                w2, h2 = w>>1, h>>1
+                if image.channels == ImageFormat.CH_YUV420:
+                    w2, h2 = w>>1, h>>1
+                else:
+                    w2, h2 = w>>1, h
                 h2_min = h_min>>1
                 h2_max = h_max>>1
                 if use_PBO:

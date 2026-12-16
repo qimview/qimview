@@ -26,7 +26,9 @@ class ImageFormat(IntEnum):
     "phase 3, bayer 1"
     CH_YUV420 = 8
     "YUV 420 format"
-    CH_VIDEOTOOLBOX = 9
+    CH_YUV422 = 9
+    "YUV 420 format"
+    CH_VIDEOTOOLBOX = 10
     "VideoToolbox (GPU) format"
 
     @staticmethod

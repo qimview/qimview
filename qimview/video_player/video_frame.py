@@ -142,7 +142,7 @@ class VideoFrame:
                 dtype, prec, hasUV = np.uint16, 16, True
             case decode_lib.AVPixelFormat.AV_PIX_FMT_YUV420P10LE:
                 dtype, prec, hasUV = np.uint16, 10, False
-            case decode_lib.AVPixelFormat.AV_PIX_FMT_YUVJ420P | decode_lib.AVPixelFormat.AV_PIX_FMT_YUV420P:
+            case decode_lib.AVPixelFormat.AV_PIX_FMT_YUVJ420P | decode_lib.AVPixelFormat.AV_PIX_FMT_YUV420P | decode_lib.AVPixelFormat.AV_PIX_FMT_YUV422P:
                 dtype, prec, hasUV = np.uint8, 8, False
             case decode_lib.AVPixelFormat.AV_PIX_FMT_NV12:
                 dtype, prec, hasUV = np.uint8, 8, True
@@ -159,15 +159,23 @@ class VideoFrame:
         else:
             # Create numpy array from Y and UV
             self.memY,Y  = getArray(self._frame, 0, height, width, dtype)
-            im = ViewerImage(Y, channels = ImageFormat.CH_YUV420, precision=prec)
-            if hasUV:
-                self.memUV, UV = getArray(self._frame, 1, height//2, width, dtype)
-                im.uv = UV
-            else:
-                self.memU, U = getArray(self._frame, 1, height//2, width//2, dtype)
-                self.memV, V = getArray(self._frame, 2, height//2, width//2, dtype)
+
+            if self._frame.getFormat()==decode_lib.AVPixelFormat.AV_PIX_FMT_YUV422P:
+                im = ViewerImage(Y, channels = ImageFormat.CH_YUV422, precision=prec)
+                self.memU, U = getArray(self._frame, 1, height, width//2, dtype)
+                self.memV, V = getArray(self._frame, 2, height, width//2, dtype)
                 im.u = U
                 im.v = V
+            else:
+                im = ViewerImage(Y, channels = ImageFormat.CH_YUV420, precision=prec)
+                if hasUV:
+                    self.memUV, UV = getArray(self._frame, 1, height//2, width, dtype)
+                    im.uv = UV
+                else:
+                    self.memU, U = getArray(self._frame, 1, height//2, width//2, dtype)
+                    self.memV, V = getArray(self._frame, 2, height//2, width//2, dtype)
+                    im.u = U
+                    im.v = V
             dtype_size = np.dtype(dtype).itemsize
             linesize = int(linesizeall[0]/dtype_size)
             if width < linesize:
