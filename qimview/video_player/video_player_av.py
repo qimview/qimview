@@ -814,6 +814,7 @@ def main():
     parser.add_argument('--pyav', action='store_true', help='Use pyav instead of ffmpeg bound with pybind11')
     parser.add_argument('--codec', '-c',  type=str, default='auto', help='Use codec (ex: cuda) hardware acceleration with ffmpeg bound library, auto: detect automatically, cpu: for cpu only decoder')
     parser.add_argument('--loop', nargs=2, type=float, help='Loop between 2 times in seconds (ex: --loop 1.5 4.0)')
+    parser.add_argument('--maxcols', type=int, default=3, help='player layout maximum number of columns default:3')
     args = parser.parse_args()
     # _params = vars(args)
     print_log(args)
@@ -830,12 +831,12 @@ def main():
     os.environ.setdefault('QT_QPA_PLATFORMTHEME', 'generic')
     app = QtWidgets.QApplication()
     app.setApplicationDisplayName(f'ffmpeg on imview: {args.input_video}')
+    app.setWindowIcon(QtGui.QIcon(app.style().standardIcon(QtWidgets.QStyle.SP_MediaPlay)))
 
     main_window = QtWidgets.QMainWindow()
     main_widget = QtWidgets.QWidget(main_window)
     main_window.setCentralWidget(main_widget)
     main_layout  = QtWidgets.QVBoxLayout()
-    video_layout = QtWidgets.QHBoxLayout()
 
     main_widget.setLayout(main_layout)
     players = []
@@ -855,11 +856,14 @@ def main():
             player.loop_start_time = args.loop[0] if args.loop else 0
             player.loop_end_time   = args.loop[1] if args.loop else -1  
         player.set_video(input)
-        video_layout.addWidget(player, 1)
         players.append(player)
     if len(players) == 0:
         print_error("No valid input video found")
         sys.exit()
+
+    video_layout = QtWidgets.QGridLayout()
+    for n,p in enumerate(players):
+        video_layout.addWidget(p, int(n/args.maxcols), n%args.maxcols)
     main_layout.addLayout(video_layout)
 
     # button_pauseplay = QtWidgets.QPushButton(">||")
