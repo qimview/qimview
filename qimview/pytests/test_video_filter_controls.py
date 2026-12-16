@@ -1,7 +1,12 @@
 import unittest
+import os
+import tempfile
+from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import cv2
+import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
@@ -220,6 +225,166 @@ class VideoFilterControlsTests(unittest.TestCase):
             self.assertTrue(all(player._center_play_pause.isHidden() for player in players))
             scheduler.pause()
             self.assertTrue(all(not player._center_play_pause.isHidden() for player in players))
+
+    def test_decoded_frame_survives_queue_prefill(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'frames.avi')
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 25.0, (32, 32))
+            if not writer.isOpened():
+                self.skipTest('MJPEG video writer unavailable')
+            for value in range(40):
+                writer.write(np.full((32, 32, 3), value, dtype=np.uint8))
+            writer.release()
+
+            player = VideoPlayerAV(use_decode_video_py=True, codec='cpu')
+            player._audio_enabled = False
+            provider = player.frame_provider
+            try:
+                player.set_video(path)
+                player.init_video_av()
+                provider.set_time(0.0)
+                self.assertAlmostEqual(provider.get_time(), 0.0)
+                player.set_play()
+                self.assertAlmostEqual(provider.get_time(), 0.0)
+                for index in range(1, 6):
+                    self.assertTrue(provider.get_next_frame())
+                    self.assertAlmostEqual(provider.get_time(), index / 25.0)
+            finally:
+                player.set_pause()
+                provider._frame = None
+                provider._frame_buffer = None
+                provider._video_stream = None
+                provider._container = None
+                player._container = None
+                player.close()
+
+
+class SchedulerProvider:
+    def __init__(self):
+        self.position = 0.0
+        self.frame_duration = 0.04
+        self._ticks_per_frame = 1
+        self._frame = SimpleNamespace(pts=0.0)
+        self.frame_buffer = MagicMock()
+        self.playing = True
+
+    def get_time(self):
+        return self.position
+
+    @property
+    def frame(self):
+        return self._frame
+
+    def get_next_frame(self, timeout=6):
+        self.set_time(round(self.position + self.frame_duration, 6))
+        return True
+
+    def set_time(self, position, exact=True):
+        self.position = position
+        self._frame = SimpleNamespace(pts=position)
+        return True
+
+
+class VideoSchedulerTests(unittest.TestCase):
+    def make_scheduler(self):
+        scheduler = VideoScheduler()
+        provider = SchedulerProvider()
+        player = MagicMock()
+        player.frame_provider = provider
+        player._frame_provider = provider
+        player._start_video_time = 0.0
+        player.play_position = 0.0
+        player.play_position_gui.param.float = 0.0
+        player.loop_start_time = 0.0
+        player.loop_end_time = -1.0
+        scheduler.set_players([player])
+        scheduler.set_timeshifts([0.0])
+        return scheduler, player, provider
+
+    def test_late_timer_skips_frames_and_catches_up(self):
+        scheduler, player, provider = self.make_scheduler()
+        clock = [100.0]
+        timers = []
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
+             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
+                   side_effect=lambda delay, callback: timers.append((delay, callback))):
+            scheduler.play()
+            self.assertAlmostEqual(provider.get_time(), 0.04)
+            clock[0] = 100.16
+            timers.pop(0)[1]()
+            self.assertGreater(provider.get_time(), 0.08)
+            self.assertLessEqual(abs(provider.get_time() - 0.16), provider.frame_duration + 1e-9)
+            self.assertEqual(player.display_frame.call_count, 2)
+            self.assertGreater(scheduler._total_fps_count, scheduler._fps_count)
+
+    def test_speed_change_preserves_elapsed_media_time(self):
+        scheduler, _, _ = self.make_scheduler()
+        scheduler._is_running = True
+        scheduler._start_clock_time = 100.0
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', return_value=104.0):
+            scheduler.set_playback_speed(2.0)
+            self.assertAlmostEqual(scheduler.get_time_spent(), 4.0)
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', return_value=105.0):
+            self.assertAlmostEqual(scheduler.get_time_spent(), 6.0)
+
+    def test_pause_resume_invalidates_old_timer(self):
+        scheduler, player, _ = self.make_scheduler()
+        timers = []
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', return_value=100.0), \
+             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
+                   side_effect=lambda delay, callback: timers.append(callback)):
+            scheduler.play()
+            old_timer = timers.pop(0)
+            scheduler.pause()
+            scheduler.play()
+            count = player.display_frame.call_count
+            old_timer()
+            self.assertEqual(player.display_frame.call_count, count)
+            self.assertEqual(len(timers), 1)
+
+    def test_skipping_across_loop_resets_clock_and_audio(self):
+        scheduler, player, provider = self.make_scheduler()
+        player.loop_end_time = 0.1
+        provider.set_time(0.08)
+        scheduler._is_running = True
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', return_value=123.0):
+            self.assertFalse(scheduler._skip_next_frame())
+        self.assertEqual(provider.get_time(), 0.0)
+        self.assertEqual(player._start_video_time, 0.0)
+        self.assertEqual(scheduler._start_clock_time, 123.0)
+        provider.frame_buffer.clear_frames.assert_called_once()
+        provider.frame_buffer.start_thread.assert_called_once()
+        player._restart_audio_sink.assert_called_once()
+
+    def test_loop_preserves_negative_comparison_offset(self):
+        scheduler, player, provider = self.make_scheduler()
+        other_provider = SchedulerProvider()
+        other = MagicMock()
+        other.frame_provider = other_provider
+        scheduler.set_players([player, other])
+        scheduler.set_timeshifts([0.0, -2.0])
+        scheduler._is_running = True
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', return_value=123.0):
+            scheduler._loop_to_start()
+        self.assertEqual(provider.get_time(), 2.0)
+        self.assertEqual(other_provider.get_time(), 0.0)
+        self.assertEqual(player._start_video_time, 2.0)
+        self.assertEqual(other._start_video_time, 0.0)
+
+    def test_live_seek_restarts_buffer_and_rebases_clock(self):
+        scheduler, player, provider = self.make_scheduler()
+        player._scheduler = scheduler
+        player._audio_enabled = False
+        player._compare_players = []
+        player.play_position = 5.0
+        scheduler._is_running = True
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', return_value=321.0):
+            VideoPlayerAV.set_play_position(player)
+        self.assertEqual(provider.get_time(), 5.0)
+        provider.frame_buffer.reset.assert_called_once()
+        provider.frame_buffer.start_thread.assert_called_once()
+        self.assertEqual(player._start_video_time, 5.0)
+        self.assertEqual(scheduler._start_clock_time, 321.0)
 
 
 if __name__ == "__main__":

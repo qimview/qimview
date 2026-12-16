@@ -578,10 +578,14 @@ class VideoPlayerAV(VideoPlayerBase):
         # print(f"{self._name} set_play_position {fromGUI=} {self.play_position=}")
         # Here, instead of resetting the frame_buffer, we want to use existing frames
         # as much as possible
-        if self._frame_provider.frame_buffer:
-            self._frame_provider.frame_buffer.reset()
+        buffer = self._frame_provider.frame_buffer
+        was_playing = self._frame_provider.playing
+        if buffer:
+            buffer.reset()
         self._frame_provider.set_time(self.play_position, exact=exact)
         self._start_video_time = self.play_position
+        if buffer and was_playing:
+            buffer.start_thread()
         if self._audio_enabled:
             self._frame_provider.set_audio_position(max(0.0, self.play_position))
             self._restart_audio_sink()
@@ -589,6 +593,8 @@ class VideoPlayerAV(VideoPlayerBase):
             p.play_position = self.play_position + self._compare_timeshift[idx]
             p.set_play_position(recursive=False, exact=exact)
             p.update_position(recursive=False, force=fromGUI)
+        if recursive and self._scheduler.is_running:
+            self._scheduler.reset_clock()
         self.display_frame(self._frame_provider.frame)
         
     def setTimeShifts(self) -> None:
@@ -748,8 +754,7 @@ class VideoPlayerAV(VideoPlayerBase):
                 if device_type == 'cpu': device_type = None
             else:
                 device_type = self._codec if self._codec != 'cpu' else None
-            # Use framebuffer max size to set the number of allocated frames in C++ Decoder
-            self._container = decode_lib.VideoDecoder(VideoConfig.framebuffer_max_size)
+            self._container = decode_lib.VideoDecoder(VideoConfig.framebuffer_max_size + 2)
             self._container.open(self._filename, device_type, self._video_stream_number,
                                  num_threads=VideoConfig.decoder_thread_count,
                                  thread_type=VideoConfig.decoder_thread_type,

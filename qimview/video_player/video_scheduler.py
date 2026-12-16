@@ -18,6 +18,7 @@ class VideoScheduler:
         self._interval         : int                  = interval  # intervals in ms
         self._minimal_period   : int                  = 2         # minimal time between single shot time calls
         self._is_running       : bool                 = False     # used for single shot timer
+        self._timer_generation : int                  = 0
         self._start_clock_time : float                = 0
         self._skipped          : List[int]            = []
         self._displayed_pts    : List[int]            = []
@@ -69,6 +70,7 @@ class VideoScheduler:
         """ pause all playing videos """
         if self.is_running:
             self._is_running = False
+            self._timer_generation += 1
             for idx, p in enumerate(self._players):
                 p.set_pause()
                 print(f" player {idx}: "
@@ -83,10 +85,11 @@ class VideoScheduler:
         """ play videos """
         if not self.is_running:
             self._is_running = True
+            self._timer_generation += 1
             for p in self._players:
                 p.set_play()
             # Set _start_clock_time after starting the players to avoid rushing them
-            self._start_clock_time = time.perf_counter()
+            self.reset_clock()
             print(f"{self._name}.play() ", end='')
             for idx, p in enumerate(self._players):
                 print(f" player{idx}, pos = {p.play_position}", end = '')
@@ -96,6 +99,10 @@ class VideoScheduler:
 
     def set_playback_speed(self, speed: float):
         if speed>=1/8 and speed<=8:
+            if self.is_running:
+                now = time.perf_counter()
+                elapsed = (now - self._start_clock_time) * self._playback_speed
+                self._start_clock_time = now - elapsed / speed
             self._playback_speed = speed
         else:
             print("Playback speed not in range [1/4,4]")
@@ -106,10 +113,13 @@ class VideoScheduler:
             time_spent = time_spent*self._playback_speed
         return time_spent
     
+    def reset_clock(self):
+        for player in self._players:
+            if player.frame_provider is not None:
+                player._start_video_time = player.frame_provider.get_time()
+        self._start_clock_time = time.perf_counter()
+
     def reset_time(self, player: 'VideoPlayerAV', expected_time: float):
-        # Not working well to set time during playing
-        # player.set_time(expected_time, exact=False)
-        # TODO: does it work for several players, or _start_clock_time should be per player?
         self._start_clock_time = time.perf_counter()
         player._start_video_time = player._frame_provider.get_time()
 
@@ -153,6 +163,17 @@ class VideoScheduler:
             for buffer, was_running in buffers:
                 if buffer is not None and was_running:
                     buffer.start_thread()
+        if self.is_running:
+            for p in self._players:
+                p.update_position(force=True, recursive=False)
+                p._restart_audio_sink()
+            self.reset_clock()
+
+    def _loop_to_start(self):
+        shifts = self._timeshifts or [0.0] * len(self._players)
+        min_start_time = max([0.0] + [-shift for shift in shifts])
+        start = max(min_start_time, self._players[0].loop_start_time)
+        self._seek_players([start + shift for shift in shifts])
 
     def _display_next_frame(self) -> bool:
         """
@@ -171,14 +192,7 @@ class VideoScheduler:
                 p0 : 'VideoPlayerAV' = self._players[0]
                 if self._loop and p0.loop_end_time >0 and p0.frame_provider.get_time() > p0.loop_end_time:
                     print(f"Looping video {p0._name} at time {p0.frame_provider.get_time():0.3f} sec")
-                    min_start_time = 0
-                    for ts in self._timeshifts:
-                        if ts<0:
-                            min_start_time = min(min_start_time, -ts)
-                    self._seek_players([
-                        max(min_start_time, p0.loop_start_time) + self._timeshifts[idx]
-                        for idx in range(len(self._players))
-                    ])
+                    self._loop_to_start()
 
                 # display player 0 at the end to allow multiple frames on the same display
                 # synchronize the use of PBO throught the parameter is running, for initial and compared videos
@@ -188,14 +202,8 @@ class VideoScheduler:
             return ok
         except EndOfVideo:
             print("_display_next_frame() End of video")
-            min_start_time = 0
-            for ts in self._timeshifts:
-                min_start_time = min(min_start_time, -ts)
             if self._loop:
-                self._seek_players([
-                    max(min_start_time, p.loop_start_time) + self._timeshifts[idx]
-                    for idx, p in enumerate(self._players)
-                ])
+                self._loop_to_start()
             else:
                 self.pause()
             return False
@@ -211,11 +219,15 @@ class VideoScheduler:
                     ok = ok and p.frame_provider.get_next_frame(timeout=2)
                 else:
                     ok = False
+            if ok and self._loop and self._players[0].loop_end_time > 0 and \
+                    self._players[0].frame_provider.get_time() > self._players[0].loop_end_time:
+                self._loop_to_start()
+                return False
             return ok
         except EndOfVideo:
             print("_skip_next_frame() End of video")
             if self._loop:
-                self._seek_players([p.loop_start_time for p in self._players])
+                self._loop_to_start()
             else:
                 self.pause()
             return False
@@ -227,8 +239,6 @@ class VideoScheduler:
         # print(f"{self._name}._display_remaining_frames()")
         try:
             start_display = time.perf_counter()
-            # Compute frame duration based on first video only
-            total_frame_duration   = 0
             nb_skip = 0
             if start_display>self._fps_start+1:
                 if self._fps_start >0:
@@ -241,37 +251,34 @@ class VideoScheduler:
             if self._display_next_frame():
                 self._fps_count += 1
                 self._total_fps_count += 1
-            assert self._players[0].frame_provider is not None
-            frame_duration = (self._players[0].frame_provider.frame_duration)/self._playback_speed
-            total_frame_duration   += frame_duration
-            display_duration = time.perf_counter() - start_display
+            if not self.is_running:
+                return
+            player = self._players[0]
+            assert player.frame_provider is not None
+            frame_duration = player.frame_provider.frame_duration
             if self._allow_skipping:
-                while (
-                        display_duration     > total_frame_duration and 
-                        nb_skip              < self._max_skip       and 
-                        total_frame_duration < 0.05                 and 
-                        display_duration     < 0.05 
-                       ):
-                    # print(f"{total_frame_duration:0.3f} {display_duration:0.3f}", end='  ')
-                    skip_ok = self._skip_next_frame()
-                    if skip_ok:
-                        total_frame_duration   += frame_duration
-                        nb_skip += 1
-                        self._total_fps_count += 1
-                    display_duration = time.perf_counter() - start_display
-                    # print(f"{total_frame_duration:0.3f} {display_duration:0.3f}")
-                if nb_skip>0:
-                    print('*'*nb_skip, end=';')
-            slow_down_delay = 0
-            slow_down = max(self._minimal_period,int((total_frame_duration-display_duration)*1000+0.5)-slow_down_delay)
+                while (nb_skip < self._max_skip and
+                       player.frame_provider.get_time() - player._start_video_time + frame_duration <= self.get_time_spent()):
+                    if not self._skip_next_frame():
+                        break
+                    nb_skip += 1
+                    self._total_fps_count += 1
+            next_frame_time = player.frame_provider.get_time() - player._start_video_time + frame_duration
+            delay = (next_frame_time - self.get_time_spent()) / self._playback_speed
+            slow_down = max(self._minimal_period, int(delay * 1000 + 0.5))
             if self.is_running:
-                QtCore.QTimer.singleShot(slow_down, self._display_remaining_frames)
+                generation = self._timer_generation
+                QtCore.QTimer.singleShot(slow_down, lambda: self._run_scheduled(generation))
         except Exception as e:
             print(f"Exception: {e}")
             # duration = time.perf_counter()-self.start_time
             # # TODO: get frame number from Frame
             # fps = self.frame_count/duration
             # print(f"took {duration:0.3f} sec  {fps:0.2f} fps")
+
+    def _run_scheduled(self, generation: int):
+        if self.is_running and generation == self._timer_generation:
+            self._display_remaining_frames()
 
     def start_decode(self, start_time : float =0):
         print(f"start_decode({start_time:0.3f})")
