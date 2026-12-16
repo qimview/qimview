@@ -38,6 +38,8 @@ class VideoScheduler:
         self._max_skip         : int                  = 6         # maximum number of successive skips
         self._slow_since       : float | None         = None
         self._slow_prompted    : bool                 = False
+        self._next_display_clock : float | None       = None
+        self._display_period   : float                = 0.0
 
     @property
     def is_running(self) -> bool:
@@ -121,6 +123,7 @@ class VideoScheduler:
     def reset_clock(self):
         self._slow_since = None
         self._slow_prompted = False
+        self._next_display_clock = None
         for player in self._players:
             if player.frame_provider is not None:
                 player._start_video_time = player.frame_provider.get_time()
@@ -306,7 +309,15 @@ class VideoScheduler:
             delay = (next_frame_time - self.get_time_spent()) / self._playback_speed
             self._check_playback_lag(delay, time.perf_counter())
             if self._allow_skipping:
-                delay = max(delay, display_interval - (time.perf_counter() - display_start))
+                if self._next_display_clock is None or self._display_period != display_interval:
+                    self._next_display_clock = display_start + display_interval
+                else:
+                    self._next_display_clock += display_interval
+                    if self._next_display_clock <= display_start:
+                        missed = math.floor((display_start - self._next_display_clock) / display_interval) + 1
+                        self._next_display_clock += missed * display_interval
+                self._display_period = display_interval
+                delay = max(delay, self._next_display_clock - time.perf_counter())
             slow_down = max(self._minimal_period, math.ceil(delay * 1000))
             if self.is_running:
                 generation = self._timer_generation
