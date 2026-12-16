@@ -295,7 +295,7 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
             self.aUV                = shaders.glGetAttribLocation(self.program, "uV")
             self.uPMatrix           = shaders.glGetUniformLocation(self.program, 'pMatrix')
             self.uMVMatrix          = shaders.glGetUniformLocation(self.program, "mvMatrix")
-            if self._image and self._image.channels in [ImageFormat.CH_YUV420,ImageFormat.CH_YUV422]:
+            if self._image and self._image.channels in [ImageFormat.CH_YUV420,ImageFormat.CH_YUV422, ImageFormat.CH_VIDEOTOOLBOX]:
                 self.uYTex = shaders.glGetUniformLocation(self.program, "YTex")
                 self.texture_scale_location = shaders.glGetUniformLocation(self.program, "texture_scale")
                 # self.uTexScale = shaders.glGetUniformLocation(self.program, "texture_scale")
@@ -420,7 +420,7 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
         # set uniforms
         gl.glUniformMatrix4fv(self.uPMatrix, 1, gl.GL_FALSE,  self.pMatrix)
         gl.glUniformMatrix4fv(self.uMVMatrix, 1, gl.GL_FALSE, self.mvMatrix)
-        if self._image and self._image.channels in [ImageFormat.CH_YUV420, ImageFormat.CH_YUV422]:
+        if self._image and self._image.channels in [ImageFormat.CH_YUV420, ImageFormat.CH_YUV422, ImageFormat.CH_VIDEOTOOLBOX]:
             _gl.glUniform1i(self.uYTex, 0)
             match self._image.dtype:
                 case np.uint8:  texture_scale = 1
