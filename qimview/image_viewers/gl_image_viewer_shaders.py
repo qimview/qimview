@@ -299,7 +299,7 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
                 self.uYTex = shaders.glGetUniformLocation(self.program, "YTex")
                 self.texture_scale_location = shaders.glGetUniformLocation(self.program, "texture_scale")
                 # self.uTexScale = shaders.glGetUniformLocation(self.program, "texture_scale")
-                if self._image.channels == ImageFormat.CH_YUV420:
+                if self._image.channels in [ImageFormat.CH_YUV420, ImageFormat.CH_YUV422]:
                     if twotex:
                         self.uYTex2 = shaders.glGetUniformLocation(self.program, "YTex2")
                     if self.texture.interlaced_uv:
@@ -427,7 +427,7 @@ class GLImageViewerShaders(ShaderSources, GLImageViewerBase):
                 # Normalize image to full intensity range
                 case np.uint16: texture_scale = 1<<(16-self._image.precision)
                 case _: texture_scale = 1
-            if self._image.channels == ImageFormat.CH_YUV420:
+            if self._image.channels in [ImageFormat.CH_YUV420, ImageFormat.CH_YUV422]:
                 if twotex:
                     _gl.glUniform1i(self.uYTex2, 1)
                 if self.texture.interlaced_uv:

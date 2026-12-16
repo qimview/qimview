@@ -468,10 +468,10 @@ class GLTexture:
                 w, h = width, height
                 if image.channels == ImageFormat.CH_YUV420:
                     w2, h2 = w>>1, h>>1
+                    h2_min, h2_max = h_min>>1, h_max>>1
                 else:
                     w2, h2 = w>>1, h
-                h2_min = h_min>>1
-                h2_max = h_max>>1
+                    h2_min, h2_max = h_min, h_max
                 if use_PBO:
                     self.check_buffers()
 

@@ -1,6 +1,8 @@
 import sys
 import unittest
 from types import SimpleNamespace
+from typing import cast
+from unittest.mock import patch
 
 import numpy as np
 from OpenGL import GL as gl
@@ -9,8 +11,10 @@ from PySide6 import QtGui, QtWidgets
 
 from qimview.image_viewers.gl_shader_sources import ShaderSources
 from qimview.image_viewers.gl_image_viewer_shaders import GLImageViewerShaders
+from qimview.image_viewers.gltexture import GLTexture
 from qimview.image_viewers.image_filter_parameters import ImageFilterParameters
 from qimview.image_viewers.image_filter_parameters_gui import ImageFilterParametersGui
+from qimview.utils.viewer_image import ImageFormat, ViewerImage
 
 
 def render_shader(fragment, image, strength, reference=None, difference=False, cursor=1.0,
@@ -94,6 +98,86 @@ def render_shader(fragment, image, strength, reference=None, difference=False, c
     gl.glDeleteVertexArrays(1, np.array([vao], dtype=np.uint32))
     gl.glDeleteProgram(program)
     return result[:, :, :3]
+
+
+class YUVTextureTests(unittest.TestCase):
+    def test_partial_chroma_uploads(self):
+        for channels, chroma_height, expected in (
+            (ImageFormat.CH_YUV420, 4, (1, 3)),
+            (ImageFormat.CH_YUV422, 8, (2, 6)),
+        ):
+            for use_pbo in (False, True):
+                with self.subTest(channels=channels, use_pbo=use_pbo):
+                    image = ViewerImage(np.zeros((8, 8), dtype=np.uint8), channels=channels, precision=8)
+                    image.u = np.zeros((chroma_height, 4), dtype=np.uint8)
+                    image.v = np.zeros((chroma_height, 4), dtype=np.uint8)
+                    texture = GLTexture(None)
+                    texture.width, texture.height = 8, 8
+                    texture.textureY, texture.textureU, texture.textureV = 1, 2, 3
+                    with patch.object(texture, 'check_buffers'), \
+                         patch.object(texture, 'texSubImage') as direct_upload, \
+                         patch.object(texture, 'bufferTexSubImage') as buffered_upload:
+                        texture.create_texture_gl(image, h_min=2, h_max=6, use_PBO=use_pbo)
+                    calls = buffered_upload.call_args_list if use_pbo else direct_upload.call_args_list
+                    offset = 2 if use_pbo else 0
+                    uploads = [(call.args[-1], call.args[2 + offset], call.args[3 + offset])
+                               for call in calls]
+                    prefix = 'B' if use_pbo else ''
+                    self.assertEqual(uploads, [(prefix + 'Y', 2, 6),
+                                               (prefix + 'U', *expected),
+                                               (prefix + 'V', *expected)])
+
+    def test_planar_sampler_locations(self):
+        for channels in (ImageFormat.CH_YUV420, ImageFormat.CH_YUV422):
+            for twotex in (False, True):
+                with self.subTest(channels=channels, twotex=twotex):
+                    image = SimpleNamespace(channels=channels)
+                    viewer = SimpleNamespace(program=None, _image=image,
+                        texture=SimpleNamespace(interlaced_uv=False),
+                        _shader_filter_params=SimpleNamespace(setLocations=lambda program: None))
+                    with patch('qimview.image_viewers.gl_image_viewer_shaders.gl.glGetString', return_value=b'test'), \
+                         patch('qimview.image_viewers.gl_image_viewer_shaders.shaders.glGetAttribLocation', return_value=0), \
+                         patch('qimview.image_viewers.gl_image_viewer_shaders.shaders.glGetUniformLocation',
+                               return_value=0) as get_uniform:
+                        GLImageViewerShaders.setShaderProgram(cast(GLImageViewerShaders, viewer),
+                                                              cast(shaders.ShaderProgram, 1), twotex)
+                    uniforms = [call.args[1] for call in get_uniform.call_args_list]
+                    self.assertIn('UTex', uniforms)
+                    self.assertIn('VTex', uniforms)
+                    if twotex:
+                        for name in ('YTex2', 'UTex2', 'VTex2', 'difference_scaling', 'overlap_mode'):
+                            self.assertIn(name, uniforms)
+
+    def test_yuv422_widget_frame_updates(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        viewer = GLImageViewerShaders()
+        self.addCleanup(viewer.close)
+        viewer.show_histogram = False
+        viewer.show_cursor = False
+        viewer.show_text = False
+        viewer.resize(128, 128)
+        viewer.show()
+        app.processEvents()
+        if not viewer.isValid():
+            self.skipTest('OpenGL widget unavailable')
+
+        for u, v, dominant in ((128, 128, None), (40, 200, 0), (210, 40, 2)):
+            image = ViewerImage(np.full((32, 32), 128, dtype=np.uint8),
+                                channels=ImageFormat.CH_YUV422, precision=8)
+            image.u = np.full((32, 16), u, dtype=np.uint8)
+            image.v = np.full((32, 16), v, dtype=np.uint8)
+            viewer.set_image_fast(image, use_crop=False, use_PBO=False)
+            app.processEvents()
+            rendered = viewer.grabFramebuffer()
+            for y in (32, 96):
+                color = rendered.pixelColor(64, y)
+                rgb = (color.red(), color.green(), color.blue())
+                if dominant is None:
+                    self.assertLess(max(rgb) - min(rgb), 5)
+                    self.assertGreater(min(rgb), 100)
+                else:
+                    self.assertGreater(rgb[dominant], 200)
+                    self.assertLess(rgb[2 - dominant], 30)
 
 
 class ShaderSharpenTests(unittest.TestCase):
