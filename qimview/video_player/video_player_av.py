@@ -618,9 +618,9 @@ class VideoPlayerAV(VideoPlayerBase):
             # print(f"{self._name} {self.play_position=}")
 
             # Block signals to avoid calling changedValue signal
-            self.play_position_gui.blockSignals(True)
+            # self.play_position_gui.blockSignals(True)
             self.play_position_gui.updateGui()
-            self.play_position_gui.blockSignals(False)
+            # self.play_position_gui.blockSignals(False)
             if recursive:
                 for p in self._compare_players:
                     p.update_position(recursive=False)
@@ -732,7 +732,10 @@ class VideoPlayerAV(VideoPlayerBase):
             self.scheduler.pause()
         print_log(f"filename = {self._filename}")
         if self._container is not None:
-            self._frame_provider.frame_buffer.reset()
+            try:
+                self._frame_provider.frame_buffer.reset()
+            except Exception as e:
+                print_log(f"Error resetting frame buffer: {e}")
             # del self._frame_provider.frame_buffer
             # del self._frame_provider._container
             if not self._use_decode_video_py:

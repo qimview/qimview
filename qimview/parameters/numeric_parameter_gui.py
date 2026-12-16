@@ -26,6 +26,7 @@ class NumericParameterGui(QtWidgets.QSlider):
         self._text_format : Callable | None = None
         # This flag also updating only the label position on during slider tracking
         self._tracking_textonly : bool = False
+        self._manual_set : bool = False
         if layout is not None:
             self.create()
             self.updateText()
@@ -34,6 +35,10 @@ class NumericParameterGui(QtWidgets.QSlider):
     @property
     def tracking_textonly(self) -> bool:
         return self._tracking_textonly
+
+    @property
+    def manual_set(self) -> bool:
+        return self._manual_set
 
     @tracking_textonly.setter
     def tracking_textonly(self, val:bool) -> None:
@@ -92,7 +97,9 @@ class NumericParameterGui(QtWidgets.QSlider):
         self.setValue(self.param.default_value)
 
     def updateSlider(self):
+        self._manual_set = True
         self.setValue(self.param.int)
+        self._manual_set = False
 
     def setTextFormat(self, _format: Callable):
         self._text_format = _format
@@ -110,6 +117,8 @@ class NumericParameterGui(QtWidgets.QSlider):
 
     def changed(self, callback=None):
         self.param.int = self.value()
+        if self.manual_set:
+            return
         self.updateText()
         if callback is None or (self._tracking_textonly and self.isSliderDown()):
             return

@@ -130,7 +130,8 @@ class VideoScheduler:
             self._displayed_pts[player_index] = p._frame_provider._frame.pts
             diff = abs(p._frame_provider.get_time()-p.play_position_gui.param.float)
             # print(f"{self._name}._display_frame({player_index}) {self._displayed_pts[player_index]=}")
-            if p._frame_provider._frame.key_frame or diff>1:
+            # if p._frame_provider._frame.key_frame or diff>1:
+            if diff > 0.05:
                 p.update_position()
 
             # print(f" done {time.perf_counter():0.4f}")
