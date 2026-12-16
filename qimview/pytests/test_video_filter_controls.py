@@ -333,6 +333,13 @@ class SchedulerProvider:
 
 
 class VideoSchedulerTests(unittest.TestCase):
+    def queue_timer(self, scheduler, timers, include_delay=True):
+        def schedule(delay):
+            generation = scheduler._timer_generation
+            callback = lambda: scheduler._run_scheduled(generation)
+            timers.append((delay, callback) if include_delay else callback)
+        return patch.object(scheduler._timer, 'start', side_effect=schedule)
+
     def make_scheduler(self):
         scheduler = VideoScheduler()
         provider = SchedulerProvider()
@@ -348,13 +355,26 @@ class VideoSchedulerTests(unittest.TestCase):
         scheduler.set_timeshifts([0.0])
         return scheduler, player, provider
 
+    def test_precise_timer_runs_and_stops(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        scheduler, player, _ = self.make_scheduler()
+        self.assertEqual(scheduler._timer.timerType(), QtCore.Qt.TimerType.PreciseTimer)
+        self.assertTrue(scheduler._timer.isSingleShot())
+        scheduler.play()
+        QTest.qWait(160)
+        self.assertGreater(player.display_frame.call_count, 1)
+        scheduler.pause()
+        count = player.display_frame.call_count
+        QTest.qWait(80)
+        self.assertEqual(player.display_frame.call_count, count)
+        self.assertIsNotNone(app)
+
     def test_late_timer_skips_frames_and_catches_up(self):
         scheduler, player, provider = self.make_scheduler()
         clock = [100.0]
         timers = []
         with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
-             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
-                   side_effect=lambda delay, callback: timers.append((delay, callback))):
+             self.queue_timer(scheduler, timers):
             scheduler.play()
             self.assertAlmostEqual(provider.get_time(), 0.04)
             clock[0] = 100.16
@@ -378,8 +398,7 @@ class VideoSchedulerTests(unittest.TestCase):
                 display_times = []
                 player.display_frame.side_effect = lambda **kwargs: display_times.append(clock[0])
                 with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
-                     patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
-                           side_effect=lambda delay, callback: timers.append((delay, callback))):
+                     self.queue_timer(scheduler, timers):
                     scheduler.play()
                     while clock[0] - 100.0 < 5.0:
                         delay, callback = timers.pop(0)
@@ -406,8 +425,7 @@ class VideoSchedulerTests(unittest.TestCase):
         clock = [100.0]
         timers = []
         with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
-             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
-                   side_effect=lambda delay, callback: timers.append((delay, callback))):
+             self.queue_timer(scheduler, timers):
             scheduler.play()
             count = 0
             while clock[0] - 100.0 < 10.0:
@@ -438,8 +456,7 @@ class VideoSchedulerTests(unittest.TestCase):
         clock = [100.0]
         timers = []
         with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
-             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
-                   side_effect=lambda delay, callback: timers.append((delay, callback))):
+             self.queue_timer(scheduler, timers):
             scheduler.play()
             while clock[0] - 100.0 < 2.0:
                 delay, callback = timers.pop(0)
@@ -481,8 +498,7 @@ class VideoSchedulerTests(unittest.TestCase):
         clock = [100.0]
         timers = []
         with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
-             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
-                   side_effect=lambda delay, callback: timers.append((delay, callback))):
+             self.queue_timer(scheduler, timers):
             scheduler.play()
             while clock[0] - 100.0 < 3.0:
                 delay, callback = timers.pop(0)
@@ -518,8 +534,7 @@ class VideoSchedulerTests(unittest.TestCase):
 
         provider.get_next_frame = slow_frame
         with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
-             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
-                   side_effect=lambda delay, callback: timers.append((delay, callback))):
+             self.queue_timer(scheduler, timers):
             scheduler.play()
             for _ in range(20):
                 delay, callback = timers.pop(0)
@@ -553,8 +568,7 @@ class VideoSchedulerTests(unittest.TestCase):
         scheduler, player, _ = self.make_scheduler()
         timers = []
         with patch('qimview.video_player.video_scheduler.time.perf_counter', return_value=100.0), \
-             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
-                   side_effect=lambda delay, callback: timers.append(callback)):
+             self.queue_timer(scheduler, timers, include_delay=False):
             scheduler.play()
             old_timer = timers.pop(0)
             scheduler.pause()

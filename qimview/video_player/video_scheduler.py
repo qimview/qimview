@@ -20,6 +20,11 @@ class VideoScheduler:
         self._minimal_period   : int                  = 2         # minimal time between single shot time calls
         self._is_running       : bool                 = False     # used for single shot timer
         self._timer_generation : int                  = 0
+        self._scheduled_generation : int              = 0
+        self._timer = QtCore.QTimer()
+        self._timer.setSingleShot(True)
+        self._timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._timer_fired)
         self._start_clock_time : float                = 0
         self._skipped          : List[int]            = []
         self._displayed_pts    : List[int]            = []
@@ -76,6 +81,7 @@ class VideoScheduler:
         if self.is_running:
             self._is_running = False
             self._timer_generation += 1
+            self._timer.stop()
             self._slow_since = None
             self._slow_prompted = False
             for idx, p in enumerate(self._players):
@@ -320,14 +326,17 @@ class VideoScheduler:
                 delay = max(delay, self._next_display_clock - time.perf_counter())
             slow_down = max(self._minimal_period, math.ceil(delay * 1000))
             if self.is_running:
-                generation = self._timer_generation
-                QtCore.QTimer.singleShot(slow_down, lambda: self._run_scheduled(generation))
+                self._scheduled_generation = self._timer_generation
+                self._timer.start(slow_down)
         except Exception as e:
             print(f"Exception: {e}")
             # duration = time.perf_counter()-self.start_time
             # # TODO: get frame number from Frame
             # fps = self.frame_count/duration
             # print(f"took {duration:0.3f} sec  {fps:0.2f} fps")
+
+    def _timer_fired(self):
+        self._run_scheduled(self._scheduled_generation)
 
     def _run_scheduled(self, generation: int):
         if self.is_running and generation == self._timer_generation:
