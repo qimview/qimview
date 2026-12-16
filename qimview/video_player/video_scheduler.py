@@ -1,4 +1,5 @@
 from typing import List, TYPE_CHECKING
+import math
 import time
 from qimview.utils.qt_imports import QtCore
 from qimview.video_player.video_exceptions import EndOfVideo, TimeOut
@@ -140,6 +141,13 @@ class VideoScheduler:
             self._slow_since = None
             self._slow_prompted = False
 
+    def _display_interval(self) -> float:
+        screen = self._players[0].screen()
+        refresh_rate = screen.refreshRate() if screen is not None else 0
+        if not isinstance(refresh_rate, (int, float)) or not math.isfinite(refresh_rate) or refresh_rate <= 0:
+            refresh_rate = 60.0
+        return 1.0 / refresh_rate
+
     def _display_frame(self, player_index:int, is_running: bool):
         """_summary_
 
@@ -260,21 +268,35 @@ class VideoScheduler:
             if start_display>self._fps_start+1:
                 if self._fps_start >0:
                     # print(f" displayed FPS: {self._fps_count} {self._total_fps_count}")
-                    self._displayed_fps = self._total_fps_count
+                    self._displayed_fps = self._fps_count
                     self._skipped_fps = self._total_fps_count -self._fps_count
                 self._fps_count = 0
                 self._total_fps_count = 0
                 self._fps_start = start_display
+            player = self._players[0]
+            assert player.frame_provider is not None
+            frame_duration = player.frame_provider.frame_duration
+            display_interval = self._display_interval() if self._allow_skipping else 0.0
+            max_skip = self._max_skip
+            if display_interval > 0 and frame_duration > 0:
+                max_skip = max(max_skip, min(256, math.ceil(display_interval * self._playback_speed / frame_duration)))
+            if self._allow_skipping:
+                while (nb_skip < max_skip and
+                       player.frame_provider.get_time() - player._start_video_time + 2 * frame_duration <= self.get_time_spent()):
+                    if not self._skip_next_frame():
+                        break
+                    nb_skip += 1
+                    self._total_fps_count += 1
+            if not self.is_running:
+                return
+            display_start = time.perf_counter()
             if self._display_next_frame():
                 self._fps_count += 1
                 self._total_fps_count += 1
             if not self.is_running:
                 return
-            player = self._players[0]
-            assert player.frame_provider is not None
-            frame_duration = player.frame_provider.frame_duration
             if self._allow_skipping:
-                while (nb_skip < self._max_skip and
+                while (nb_skip < max_skip and
                        player.frame_provider.get_time() - player._start_video_time + frame_duration <= self.get_time_spent()):
                     if not self._skip_next_frame():
                         break
@@ -283,7 +305,9 @@ class VideoScheduler:
             next_frame_time = player.frame_provider.get_time() - player._start_video_time + frame_duration
             delay = (next_frame_time - self.get_time_spent()) / self._playback_speed
             self._check_playback_lag(delay, time.perf_counter())
-            slow_down = max(self._minimal_period, int(delay * 1000 + 0.5))
+            if self._allow_skipping:
+                delay = max(delay, display_interval - (time.perf_counter() - display_start))
+            slow_down = max(self._minimal_period, math.ceil(delay * 1000))
             if self.is_running:
                 generation = self._timer_generation
                 QtCore.QTimer.singleShot(slow_down, lambda: self._run_scheduled(generation))

@@ -48,7 +48,7 @@ class VideoFrameProviderCpp(VideoFrameProviderBase[decode_lib.Frame, decode_lib.
         self._framerate       = float(st.avg_frame_rate) # get the frame rate
         self._time_base       = float(st.time_base)
         self._frame_duration  = float(1/self._framerate)
-        self._ticks_per_frame = int(self._frame_duration / self._time_base)
+        self._ticks_per_frame = self._frame_duration / self._time_base
         self._duration        = float(st.duration * self._time_base)
         self._end_time        = float(self._duration-self._frame_duration)
         

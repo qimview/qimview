@@ -19,7 +19,7 @@ class VideoFrameProviderBase(Protocol[FRAMETYPE, DECODERTYPE]):
     _framerate       : float                              = 0
     _time_base       : float                              = 0
     _frame_duration  : float                              = 0
-    _ticks_per_frame : int                                = 0
+    _ticks_per_frame : float                              = 0
     _duration        : float                              = 0
     _end_time        : float                              = 0
     _name            : str                                = 'VideoFrameProviderBase'

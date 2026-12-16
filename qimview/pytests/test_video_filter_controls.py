@@ -14,6 +14,7 @@ from qimview.image_viewers.multi_view import MultiView, ViewerType
 from qimview.video_player.video_player_av import VideoPlayerAV
 from qimview.video_player.video_player_base import VideoPlayerBase
 from qimview.video_player.video_scheduler import VideoScheduler
+from qimview.video_player.video_frame_provider_cpp import VideoFrameProviderCpp
 
 
 class ComparisonPlayer:
@@ -362,6 +363,85 @@ class VideoSchedulerTests(unittest.TestCase):
             self.assertLessEqual(abs(provider.get_time() - 0.16), provider.frame_duration + 1e-9)
             self.assertEqual(player.display_frame.call_count, 2)
             self.assertGreater(scheduler._total_fps_count, scheduler._fps_count)
+
+    def test_display_rate_tracks_screen_and_playback_speed(self):
+        cases = ((25, 60.0, 1.0), (120, 60.0, 1.0), (800, 59.94, 1.0), (120, 75.0, 1.0),
+                 (120, 144.0, 1.0), (120, 60.0, 0.5), (120, 60.0, 2.0))
+        for source_fps, refresh_rate, speed in cases:
+            with self.subTest(source_fps=source_fps, refresh_rate=refresh_rate, speed=speed):
+                scheduler, player, provider = self.make_scheduler()
+                provider.frame_duration = 1.0 / source_fps
+                player.screen.return_value = SimpleNamespace(refreshRate=lambda: refresh_rate)
+                scheduler._playback_speed = speed
+                clock = [100.0]
+                timers = []
+                display_times = []
+                player.display_frame.side_effect = lambda **kwargs: display_times.append(clock[0])
+                with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
+                     patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
+                           side_effect=lambda delay, callback: timers.append((delay, callback))):
+                    scheduler.play()
+                    while clock[0] - 100.0 < 5.0:
+                        delay, callback = timers.pop(0)
+                        clock[0] += delay / 1000
+                        callback()
+                elapsed = clock[0] - 100.0
+                display_rate = len(display_times) / elapsed
+                target_rate = min(source_fps * speed, refresh_rate)
+                self.assertGreater(display_rate, target_rate * 0.94)
+                self.assertLess(display_rate, target_rate * 1.01)
+                self.assertLess(abs(provider.get_time() - elapsed * speed), max(0.06, 2 / source_fps))
+                self.assertTrue(all(b - a >= 1 / refresh_rate - 1e-9
+                                    for a, b in zip(display_times, display_times[1:])))
+                if source_fps * speed > refresh_rate * 1.1:
+                    self.assertGreater(scheduler._total_fps_count, scheduler._fps_count)
+                player.offer_slower_playback.assert_not_called()
+
+    def test_refresh_rate_changes_and_invalid_screen_fallback(self):
+        scheduler, player, _ = self.make_scheduler()
+        for refresh_rate, expected in ((60.0, 60.0), (144.0, 144.0),
+                                       (0.0, 60.0), (float('nan'), 60.0)):
+            player.screen.return_value = SimpleNamespace(refreshRate=lambda: refresh_rate)
+            self.assertAlmostEqual(scheduler._display_interval(), 1 / expected)
+        player.screen.return_value = None
+        self.assertAlmostEqual(scheduler._display_interval(), 1 / 60.0)
+
+    def test_fractional_ticks_per_frame(self):
+        provider = VideoFrameProviderCpp()
+        for fps, time_base in ((120.0, float(np.float32(1 / 120))), (20.0, 1 / 30)):
+            with self.subTest(fps=fps, time_base=time_base):
+                provider._video_stream = SimpleNamespace(avg_frame_rate=fps, time_base=time_base, duration=1200)
+                provider.copyStreamInfo()
+                self.assertAlmostEqual(provider._ticks_per_frame, 1 / (fps * time_base))
+                self.assertGreater(provider._ticks_per_frame, 0)
+
+    def test_high_rate_comparison_players_stay_in_sync(self):
+        scheduler, player, provider = self.make_scheduler()
+        provider.frame_duration = 1 / 120
+        player.screen.return_value = SimpleNamespace(refreshRate=lambda: 60.0)
+        other_provider = SchedulerProvider()
+        other_provider.frame_duration = 1 / 120
+        other_provider.set_time(1.0)
+        other = MagicMock()
+        other.frame_provider = other_provider
+        other._frame_provider = other_provider
+        other.play_position = 1.0
+        other.play_position_gui.param.float = 1.0
+        scheduler.set_players([player, other])
+        scheduler.set_timeshifts([0.0, 1.0])
+        clock = [100.0]
+        timers = []
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
+             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
+                   side_effect=lambda delay, callback: timers.append((delay, callback))):
+            scheduler.play()
+            while clock[0] - 100.0 < 3.0:
+                delay, callback = timers.pop(0)
+                clock[0] += delay / 1000
+                callback()
+        self.assertAlmostEqual(other_provider.get_time() - provider.get_time(), 1.0, places=5)
+        self.assertLess(abs(provider.get_time() - (clock[0] - 100.0)), 0.04)
+        self.assertEqual(player.display_frame.call_count, other.display_frame.call_count)
 
     def test_sustained_lag_prompts_once_until_recovery(self):
         scheduler, player, _ = self.make_scheduler()
