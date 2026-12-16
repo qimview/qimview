@@ -35,6 +35,8 @@ class VideoScheduler:
         self._skipped_fps      : int                  = 0         # skipped FPS
         self._allow_skipping   : bool                 = True      # skip displaying frame if rendered FPS is late
         self._max_skip         : int                  = 6         # maximum number of successive skips
+        self._slow_since       : float | None         = None
+        self._slow_prompted    : bool                 = False
 
     @property
     def is_running(self) -> bool:
@@ -71,6 +73,8 @@ class VideoScheduler:
         if self.is_running:
             self._is_running = False
             self._timer_generation += 1
+            self._slow_since = None
+            self._slow_prompted = False
             for idx, p in enumerate(self._players):
                 p.set_pause()
                 print(f" player {idx}: "
@@ -114,6 +118,8 @@ class VideoScheduler:
         return time_spent
     
     def reset_clock(self):
+        self._slow_since = None
+        self._slow_prompted = False
         for player in self._players:
             if player.frame_provider is not None:
                 player._start_video_time = player.frame_provider.get_time()
@@ -122,6 +128,17 @@ class VideoScheduler:
     def reset_time(self, player: 'VideoPlayerAV', expected_time: float):
         self._start_clock_time = time.perf_counter()
         player._start_video_time = player._frame_provider.get_time()
+
+    def _check_playback_lag(self, delay: float, now: float):
+        if self._allow_skipping and self._playback_speed > 1/8 and delay < -0.5:
+            if self._slow_since is None:
+                self._slow_since = now
+            elif not self._slow_prompted and now - self._slow_since >= 3.0:
+                self._slow_prompted = True
+                self._players[0].offer_slower_playback()
+        else:
+            self._slow_since = None
+            self._slow_prompted = False
 
     def _display_frame(self, player_index:int, is_running: bool):
         """_summary_
@@ -265,6 +282,7 @@ class VideoScheduler:
                     self._total_fps_count += 1
             next_frame_time = player.frame_provider.get_time() - player._start_video_time + frame_duration
             delay = (next_frame_time - self.get_time_spent()) / self._playback_speed
+            self._check_playback_lag(delay, time.perf_counter())
             slow_down = max(self._minimal_period, int(delay * 1000 + 0.5))
             if self.is_running:
                 generation = self._timer_generation

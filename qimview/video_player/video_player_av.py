@@ -98,6 +98,7 @@ class VideoPlayerAV(VideoPlayerBase):
         self._audio_sink_checked = False
         self._audio_pending = b""
         self._audio_muted = False
+        self._slow_playback_dialog : QtWidgets.QMessageBox | None = None
         self._audio_timer = QtCore.QTimer(self)
         self._audio_timer.setInterval(10)
         self._audio_timer.timeout.connect(self._pump_audio)
@@ -613,6 +614,40 @@ class VideoPlayerAV(VideoPlayerBase):
             self._stop_audio()
         elif self._scheduler.is_running:
             self._start_audio()
+
+    def offer_slower_playback(self):
+        if self._slow_playback_dialog is not None:
+            return
+        slider = self.playback_speed_gui
+        current = slider.value()
+        target = max(slider.minimum(), current - int(self.playback_speed.float_scale))
+        if target == current:
+            return
+        current_speed = pow(2, current / self.playback_speed.float_scale)
+        target_speed = pow(2, target / self.playback_speed.float_scale)
+        dialog = QtWidgets.QMessageBox(
+            QtWidgets.QMessageBox.Icon.Warning,
+            "Playback falling behind",
+            f"Playback cannot keep up even when frames are skipped.\n\n"
+            f"Reduce speed from {current_speed:.2f}x to {target_speed:.2f}x?",
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            self,
+        )
+        if self._audio_enabled:
+            dialog.setInformativeText("Audio is available only at normal (1x) speed.")
+        dialog.setDefaultButton(QtWidgets.QMessageBox.StandardButton.No)
+        dialog.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._slow_playback_dialog = dialog
+
+        def finish(result):
+            self._slow_playback_dialog = None
+            if result == QtWidgets.QMessageBox.StandardButton.Yes and slider.value() == current:
+                slider.setValue(target)
+                if self._scheduler.is_running:
+                    self._scheduler.reset_clock()
+
+        dialog.finished.connect(finish)
+        dialog.open()
 
     def update_position(self, precision=0.1, recursive=True, force=False) -> bool:
         # print(f"{self._name} update_position({precision=}, {recursive=} {force=})")

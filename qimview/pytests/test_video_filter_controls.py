@@ -258,6 +258,52 @@ class VideoFilterControlsTests(unittest.TestCase):
                 player._container = None
                 player.close()
 
+    def test_slow_playback_dialog_responses(self):
+        with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp"):
+            player = VideoPlayerAV(use_decode_video_py=True)
+        self.addCleanup(player.close)
+        scheduler = player.scheduler
+        scheduler._is_running = True
+        try:
+            with patch.object(player, '_stop_audio') as stop_audio, \
+                 patch.object(scheduler, 'reset_clock') as reset_clock:
+                player.offer_slower_playback()
+                dialog = player._slow_playback_dialog
+                self.assertIsNotNone(dialog)
+                self.assertTrue(dialog.isVisible())
+                player.offer_slower_playback()
+                self.assertIs(player._slow_playback_dialog, dialog)
+                dialog.button(QtWidgets.QMessageBox.StandardButton.No).click()
+                self.assertIsNone(player._slow_playback_dialog)
+                self.assertEqual(scheduler._playback_speed, 1.0)
+                reset_clock.assert_not_called()
+
+                player.offer_slower_playback()
+                dialog = player._slow_playback_dialog
+                self.assertIn('Audio', dialog.informativeText())
+                dialog.button(QtWidgets.QMessageBox.StandardButton.Yes).click()
+                self.assertIsNone(player._slow_playback_dialog)
+                self.assertEqual(player.playback_speed_gui.value(), -100)
+                self.assertEqual(scheduler._playback_speed, 0.5)
+                self.assertEqual(player.playback_speed_gui.label.text(), 'x 0.50')
+                stop_audio.assert_called_once()
+                reset_clock.assert_called_once()
+        finally:
+            scheduler._is_running = False
+
+    def test_slow_playback_dialog_ignores_stale_speed(self):
+        with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp"):
+            player = VideoPlayerAV(use_decode_video_py=True)
+        self.addCleanup(player.close)
+        player.offer_slower_playback()
+        dialog = player._slow_playback_dialog
+        player.playback_speed_gui.setValue(20)
+        dialog.button(QtWidgets.QMessageBox.StandardButton.Yes).click()
+        self.assertEqual(player.playback_speed_gui.value(), 20)
+        player.playback_speed_gui.setValue(player.playback_speed_gui.minimum())
+        player.offer_slower_playback()
+        self.assertIsNone(player._slow_playback_dialog)
+
 
 class SchedulerProvider:
     def __init__(self):
@@ -316,6 +362,53 @@ class VideoSchedulerTests(unittest.TestCase):
             self.assertLessEqual(abs(provider.get_time() - 0.16), provider.frame_duration + 1e-9)
             self.assertEqual(player.display_frame.call_count, 2)
             self.assertGreater(scheduler._total_fps_count, scheduler._fps_count)
+
+    def test_sustained_lag_prompts_once_until_recovery(self):
+        scheduler, player, _ = self.make_scheduler()
+        for delay, now in ((-0.6, 0.0), (-0.6, 2.9), (-0.1, 3.0),
+                           (-0.6, 4.0), (-0.6, 6.9)):
+            scheduler._check_playback_lag(delay, now)
+        player.offer_slower_playback.assert_not_called()
+        for now in (7.0, 8.0, 10.0):
+            scheduler._check_playback_lag(-0.6, now)
+        player.offer_slower_playback.assert_called_once()
+        scheduler._check_playback_lag(-0.1, 11.0)
+        scheduler._check_playback_lag(-0.6, 12.0)
+        scheduler._check_playback_lag(-0.6, 15.0)
+        self.assertEqual(player.offer_slower_playback.call_count, 2)
+
+    def test_sustained_overload_after_skipping(self):
+        scheduler, player, provider = self.make_scheduler()
+        clock = [100.0]
+        timers = []
+        get_next_frame = provider.get_next_frame
+
+        def slow_frame(timeout=6):
+            clock[0] += 0.08
+            return get_next_frame(timeout)
+
+        provider.get_next_frame = slow_frame
+        with patch('qimview.video_player.video_scheduler.time.perf_counter', side_effect=lambda: clock[0]), \
+             patch('qimview.video_player.video_scheduler.QtCore.QTimer.singleShot',
+                   side_effect=lambda delay, callback: timers.append((delay, callback))):
+            scheduler.play()
+            for _ in range(20):
+                delay, callback = timers.pop(0)
+                clock[0] += delay / 1000
+                callback()
+            player.offer_slower_playback.assert_called_once()
+            self.assertGreater(scheduler._total_fps_count, scheduler._fps_count)
+
+    def test_slow_warning_disabled_without_skipping_or_at_minimum_speed(self):
+        scheduler, player, _ = self.make_scheduler()
+        scheduler._allow_skipping = False
+        scheduler._check_playback_lag(-1.0, 0.0)
+        scheduler._check_playback_lag(-1.0, 10.0)
+        scheduler._allow_skipping = True
+        scheduler._playback_speed = 0.125
+        scheduler._check_playback_lag(-1.0, 11.0)
+        scheduler._check_playback_lag(-1.0, 20.0)
+        player.offer_slower_playback.assert_not_called()
 
     def test_speed_change_preserves_elapsed_media_time(self):
         scheduler, _, _ = self.make_scheduler()
