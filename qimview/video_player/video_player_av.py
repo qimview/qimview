@@ -106,29 +106,6 @@ class VideoPlayerAV(VideoPlayerBase):
         # Key event class
         self._key_events   : VideoPlayerKeyEvents   = VideoPlayerKeyEvents(self)
 
-        self._audio_mute_button = QtWidgets.QToolButton(self)
-        self._audio_mute_button.setCheckable(True)
-        self._audio_mute_button.setToolTip("Mute audio")
-        self._audio_mute_button.setAccessibleName("Mute audio")
-        self._audio_mute_button.setIcon(
-            self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MediaVolume)
-        )
-        self._audio_mute_button.clicked.connect(self._toggle_audio_mute)
-        self._audio_volume_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, self)
-        self._audio_volume_slider.setRange(0, 100)
-        self._audio_volume_slider.setValue(70)
-        self._audio_volume_slider.setMaximumWidth(90)
-        self._audio_volume_slider.setToolTip("Audio volume")
-        self._audio_volume_slider.setAccessibleName("Audio volume")
-        self._audio_volume_slider.valueChanged.connect(self._set_audio_volume)
-        self._audio_mute_button.setVisible(False)
-        self._audio_volume_slider.setVisible(False)
-        self._hor_layout.insertWidget(2, self._audio_mute_button)
-        self._hor_layout.insertWidget(3, self._audio_volume_slider)
-        self.playback_speed_gui.setToolTip(
-            "Audio is available at normal (1x) playback speed"
-        )
-
         self.widget.add_help_tab('VideoPlayer keys',  self._key_events.markdown_help())
         self.widget.add_help_links(self._key_events.help_links())
 
@@ -138,6 +115,11 @@ class VideoPlayerAV(VideoPlayerBase):
         self.show()
         self._im = None
         self._button_play_pause.clicked.connect(self.play_pause)
+        self._button_backward.clicked.connect(self.play_backward)
+        self._button_forward.clicked.connect(self.play_forward)
+        self._button_backward.setToolTip("Play backward -10 seconds")
+        self._button_forward.setToolTip("Play forward +10 seconds")
+
         self._container : container.InputContainer | None = None
 
         self._scheduler : VideoScheduler = VideoScheduler()
@@ -325,7 +307,8 @@ class VideoPlayerAV(VideoPlayerBase):
         self._audio_enabled = bool(enabled and self._use_decode_video_py)
         visible = self._audio_enabled and self._audio_available
         self._audio_mute_button.setVisible(visible)
-        self._audio_volume_slider.setVisible(visible)
+        if not visible:
+            self._audio_volume_menu.close()
         if self._use_decode_video_py:
             self._frame_provider.set_audio_enabled(self._audio_enabled)
         if not self._audio_enabled:
@@ -359,17 +342,10 @@ class VideoPlayerAV(VideoPlayerBase):
 
     def _set_audio_volume(self, value: int) -> None:
         if self._audio_sink is not None:
-            self._audio_sink.setVolume(value / 100)
+            self._audio_sink.setVolume(0.0 if self._audio_muted else value / 100)
 
     def _toggle_audio_mute(self, muted: bool) -> None:
-        self._audio_muted = muted
-        self._audio_mute_button.setToolTip("Unmute audio" if muted else "Mute audio")
-        icon = (
-            QtWidgets.QStyle.StandardPixmap.SP_MediaVolumeMuted
-            if muted
-            else QtWidgets.QStyle.StandardPixmap.SP_MediaVolume
-        )
-        self._audio_mute_button.setIcon(self.style().standardIcon(icon))
+        super()._toggle_audio_mute(muted)
         if self._audio_sink is not None:
             self._audio_sink.setVolume(0.0 if muted else self._audio_volume_slider.value() / 100)
 
@@ -506,7 +482,7 @@ class VideoPlayerAV(VideoPlayerBase):
         self._basename = os.path.basename(self._filename)
         self._audio_available = False
         self._audio_mute_button.hide()
-        self._audio_volume_slider.hide()
+        self._audio_volume_menu.close()
 
         self._initialized = False
         # Reset textures if used
@@ -571,6 +547,16 @@ class VideoPlayerAV(VideoPlayerBase):
             else:
                 self._button_play_pause.setIcon(self._icon_pause)
                 self._scheduler.play()
+
+    def play_backward(self):
+        self.play_position = max(0, self.play_position - 10)
+        self.set_play_position(fromGUI=True, exact=False)
+        self.update_position(force=True)
+
+    def play_forward(self):
+        self.play_position += 10
+        self.set_play_position(fromGUI=True, exact=False)
+        self.update_position(force=True)
 
     def slider_value_changed(self):
         self.set_play_position(fromGUI=True)
@@ -809,7 +795,6 @@ class VideoPlayerAV(VideoPlayerBase):
             and self._frame_provider.has_audio
         )
         self._audio_mute_button.setVisible(self._audio_available)
-        self._audio_volume_slider.setVisible(self._audio_available)
         if self._audio_available:
             self._ensure_audio_sink()
 

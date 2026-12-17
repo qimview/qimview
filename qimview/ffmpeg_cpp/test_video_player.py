@@ -26,6 +26,8 @@ class TestVideoPlayer(VideoPlayerBase):
         self.main_widget.setLayout(vertical_layout)
 
         self._button_play_pause.clicked.connect(self.play_pause)
+        self._button_backward.clicked.connect(self.play_backward)
+        self._button_forward.clicked.connect(self.play_forward)
 
         self.video_decoder1 = None
         self.video_decoder2 = None
@@ -56,6 +58,14 @@ class TestVideoPlayer(VideoPlayerBase):
             if self.filename2:
                 self.open_video2( self.filename2, self.device_type)
         self.decode()
+
+    def play_backward(self):
+        self.play_position -= 10
+        self.set_play_position()
+
+    def play_forward(self):
+        self.play_position += 10
+        self.set_play_position()
 
     def slider_value_changed(self):
         self.set_play_position()

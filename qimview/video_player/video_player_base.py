@@ -52,6 +52,17 @@ class VideoFilterControls(QtWidgets.QWidget):
         super().resizeEvent(event)
 
 class VideoPlayerBase(QtWidgets.QWidget):
+    _SLIDER_POPUP_STYLE = (
+        "QMenu { background-color: rgba(16, 20, 26, 210); "
+        "border: 1px solid rgba(255, 255, 255, 48); border-radius: 6px; }"
+        "QLabel { color: #f5f7fa; background: transparent; }"
+        "QSlider { background: transparent; }"
+        "QSlider::groove:vertical { width: 4px; background: rgba(255, 255, 255, 72); "
+        "border-radius: 2px; }"
+        "QSlider::handle:vertical { height: 12px; margin: 0 -5px; border-radius: 6px; "
+        "background: #f5f7fa; border: 1px solid #546171; }"
+    )
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._vertical_layout = QtWidgets.QVBoxLayout()
@@ -70,9 +81,46 @@ class VideoPlayerBase(QtWidgets.QWidget):
         self.synchronize_filters : bool = True
         self._hor_layout = QtWidgets.QHBoxLayout()
         self._add_play_pause_button(       self._hor_layout)
-        self._add_loop_button(             self._hor_layout)
+        self._add_forward_button(          self._hor_layout)
+        self._add_backward_button(         self._hor_layout)
         self._add_playback_speed_slider(   self._hor_layout)
+
+
+        self._audio_mute_button = QtWidgets.QToolButton(self)
+        self._audio_mute_button.setCheckable(True)
+        self._audio_mute_button.setToolTip("Mute audio")
+        self._audio_mute_button.setAccessibleName("Mute audio")
+        self._audio_mute_button.setIcon(
+            self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MediaVolume)
+        )
+        self._audio_mute_button.clicked.connect(self._toggle_audio_mute)
+        self._audio_volume_menu = QtWidgets.QMenu(self._audio_mute_button)
+        self._audio_volume_menu.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._audio_volume_menu.setStyleSheet(self._SLIDER_POPUP_STYLE)
+        self._audio_mute_button.setMenu(self._audio_volume_menu)
+        self._audio_mute_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        volume_widget = QtWidgets.QWidget(self._audio_volume_menu)
+        volume_layout = QtWidgets.QVBoxLayout(volume_widget)
+        self._audio_volume_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Vertical, volume_widget)
+        self._audio_volume_slider.setRange(0, 100)
+        self._audio_volume_slider.setValue(70)
+        self._audio_volume_slider.setFixedHeight(120)
+        self._audio_volume_slider.setToolTip("Audio volume")
+        self._audio_volume_slider.setAccessibleName("Audio volume")
+        self._audio_volume_slider.valueChanged.connect(self._set_audio_volume)
+        volume_layout.addWidget(self._audio_volume_slider, alignment=QtCore.Qt.AlignmentFlag.AlignHCenter)
+        volume_action = QtWidgets.QWidgetAction(self._audio_volume_menu)
+        volume_action.setDefaultWidget(volume_widget)
+        self._audio_volume_menu.addAction(volume_action)
+        self._audio_mute_button.setVisible(False)
+        self._hor_layout.addWidget(self._audio_mute_button)
+        self.playback_speed_gui.setToolTip(
+            "Audio is available at normal (1x) playback speed"
+        )
+
         self._add_playback_position_slider(self._hor_layout)
+        self._add_loop_button(             self._hor_layout)
+
         self._vertical_layout.addWidget(self._filters_widget)
         self._vertical_layout.addWidget(self.widget, stretch=1)
         self._vertical_layout.addLayout(self._hor_layout)
@@ -80,6 +128,19 @@ class VideoPlayerBase(QtWidgets.QWidget):
 
         # FullScreen helper features
         self._fullscreen      : FullScreenHelper = FullScreenHelper()
+
+    def _toggle_audio_mute(self, muted: bool) -> None:
+        self._audio_muted = muted
+        self._audio_mute_button.setToolTip("Unmute audio" if muted else "Mute audio")
+        icon = (
+            QtWidgets.QStyle.StandardPixmap.SP_MediaVolumeMuted
+            if muted
+            else QtWidgets.QStyle.StandardPixmap.SP_MediaVolume
+        )
+        self._audio_mute_button.setIcon(self.style().standardIcon(icon))
+
+    def _set_audio_volume(self, value):
+        pass
 
     def _add_filters(self) -> QtWidgets.QWidget:
         self.filter_params = ImageFilterParameters()
@@ -114,6 +175,27 @@ class VideoPlayerBase(QtWidgets.QWidget):
         self._icon_pause = self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MediaPause)
         self._button_play_pause.setIcon(self._icon_play)
         hor_layout.addWidget(self._button_play_pause)
+
+    @staticmethod
+    def _make_whitebackground_icon(icon):
+        pixmap = icon.pixmap(QtCore.QSize(28, 28))
+        painter = QtGui.QPainter(pixmap)
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(pixmap.rect(), QtCore.Qt.GlobalColor.white)
+        painter.end()
+        return QtGui.QIcon(pixmap)
+
+    def _add_forward_button(self, hor_layout):
+        self._button_forward = QtWidgets.QPushButton()
+        self._icon_forward = self._make_whitebackground_icon(self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MediaSeekForward))
+        self._button_forward.setIcon(self._icon_forward)
+        hor_layout.addWidget(self._button_forward)
+
+    def _add_backward_button(self, hor_layout):
+        self._button_backward = QtWidgets.QPushButton()
+        self._icon_backward = self._make_whitebackground_icon(self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MediaSeekBackward))
+        self._button_backward.setIcon(self._icon_backward)
+        hor_layout.addWidget(self._button_backward)
 
     def _add_loop_button(self, hor_layout):
         self._button_loop = QtWidgets.QPushButton()
