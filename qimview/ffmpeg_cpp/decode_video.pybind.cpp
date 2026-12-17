@@ -410,6 +410,9 @@ PYBIND11_MODULE(decode_video_py, m) {
     // run from a Python worker thread; holding the GIL would stall the GUI thread.
     .def("nextFrame",        &AV::VideoDecoder::nextFrame, "Decode next video frame", ARG(convert) = true,
                              py::call_guard<py::gil_scoped_release>())
+    .def("nextAudioPacket",  &AV::VideoDecoder::nextAudioPacket,
+                             "Decode the next audio packet; returns 1 at EOF, or a negative FFmpeg error",
+                             py::call_guard<py::gil_scoped_release>())
     .def("getFrame",         &AV::VideoDecoder::getFrame, py::return_value_policy::reference)
     .def("seek",             &AV::VideoDecoder::seek)
     .def("seek_file",        &AV::VideoDecoder::seek_file)

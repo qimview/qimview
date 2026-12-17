@@ -892,31 +892,38 @@ bool AV::VideoDecoder::open(
     }
   }
 
-  void AV::VideoDecoder::_decodeAudioPacket(const AVPacket* packet)
+  int AV::VideoDecoder::_decodeAudioPacket(const AVPacket* packet)
   {
     if (!_audio_enabled.load() || _audio_codec_ctx.get() == nullptr)
-      return;
+      return AVERROR(EINVAL);
 
+    const int64_t fallback_pts = packet != nullptr ? packet->pts : AV_NOPTS_VALUE;
     int send_result = avcodec_send_packet(_audio_codec_ctx.get(), packet);
     if (send_result == AVERROR(EAGAIN)) {
-      while (avcodec_receive_frame(_audio_codec_ctx.get(), _audio_frame) == 0) {
-        _queueAudioFrame(packet->pts);
+      int receive_result;
+      while ((receive_result = avcodec_receive_frame(_audio_codec_ctx.get(), _audio_frame)) == 0) {
+        _queueAudioFrame(fallback_pts);
         av_frame_unref(_audio_frame);
       }
+      if (receive_result != AVERROR(EAGAIN) && receive_result != AVERROR_EOF)
+        return receive_result;
       send_result = avcodec_send_packet(_audio_codec_ctx.get(), packet);
     }
+    if (send_result == AVERROR_EOF)
+      return 0;
     if (send_result < 0)
-      return;
+      return send_result;
 
     while (true) {
       const int receive_result = avcodec_receive_frame(_audio_codec_ctx.get(), _audio_frame);
       if (receive_result == AVERROR(EAGAIN) || receive_result == AVERROR_EOF)
         break;
       if (receive_result < 0)
-        break;
-      _queueAudioFrame(packet->pts);
+        return receive_result;
+      _queueAudioFrame(fallback_pts);
       av_frame_unref(_audio_frame);
     }
+    return 0;
   }
 
 bool AV::VideoDecoder::seek(int64_t timestamp)
@@ -951,6 +958,28 @@ bool AV::VideoDecoder::seek_file(int64_t timestamp)
     }
     _clearAudioQueue();
     return true;
+}
+
+int AV::VideoDecoder::nextAudioPacket()
+{
+    if (!_has_audio || !_audio_enabled.load())
+        return AVERROR(EINVAL);
+
+    while (true) {
+        const int result = _format_ctx.readPacket(_packet.get());
+        if (result == AVERROR_EOF) {
+            const int drain_result = _decodeAudioPacket(nullptr);
+            return drain_result < 0 ? drain_result : 1;
+        }
+        if (result < 0)
+            return result;
+
+        const bool is_audio = _packet.get()->stream_index == _audio_stream_index;
+        const int decode_result = is_audio ? _decodeAudioPacket(_packet.get()) : 0;
+        _packet.unRef();
+        if (is_audio)
+            return decode_result;
+    }
 }
 
 

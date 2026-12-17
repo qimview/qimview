@@ -13,6 +13,9 @@ Main features are:
   * display histogram
 * **multiple image viewer** to compare a set of images
 * **video player** with multiple video comparison and synchronization
+  * Optional audio waveform timeline loads progressively using the native FFmpeg decoder.
+    Its orange curve shows heuristic transient strength, not a ball-hit probability.
+    Rebuild the `decode_video_py` extension after updating its C++ sources.
 * image **filters** can be applied:
   * black/white level
   * saturation

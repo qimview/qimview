@@ -291,6 +291,7 @@ namespace AV {
     bool seek(int64_t timestamp);
     bool seek_file(int64_t timestamp);
     int  nextFrame(bool convert=true);
+    int  nextAudioPacket();
     int  frameNumber() { return _framenum; }
 
     int get_nb_frames() { return _nb_frames; }
@@ -364,7 +365,7 @@ namespace AV {
     std::mutex        _audio_mutex;
     const size_t      _max_audio_queue_bytes = 768000;
 
-    void _decodeAudioPacket(const AVPacket* packet);
+    int _decodeAudioPacket(const AVPacket* packet);
     void _queueAudioFrame(int64_t fallback_pts);
     void _clearAudioQueue();
 
