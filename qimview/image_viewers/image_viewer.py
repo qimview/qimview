@@ -497,7 +497,7 @@ class ImageViewer:
         if not self._show_text:
             return
         if self._display_timing: self.start_timing()
-        color = QtGui.QColor(255, 150, 150, 255) if self.is_active else QtGui.QColor(150, 150, 255, 255)
+        color = QtGui.QColor(255, 200, 200, 255) if self.is_active else QtGui.QColor(200, 200, 255, 255)
         painter.setPen(color)
         # Compute font size base on widget size
         if font_size == -1:
