@@ -265,6 +265,51 @@ class VideoFilterControlsTests(unittest.TestCase):
         self.assertIsNot(self.app.focusWidget(), players[0].widget)
         dialog.close()
 
+    def test_image_fullscreen_routes_unhandled_keys_to_player(self):
+        window = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(window)
+        with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp"):
+            player = VideoPlayerAV(window, use_decode_video_py=True)
+        layout.addWidget(player)
+        window.show()
+        self.app.processEvents()
+        self.addCleanup(window.close)
+
+        video_filter = MagicMock(return_value=True)
+        play_pause = MagicMock(return_value=True)
+        next_frame = MagicMock(return_value=True)
+        video_stats = MagicMock(return_value=True)
+        image_stats = MagicMock(return_value=True)
+        player._key_events.keys_callback.update({
+            'F': video_filter, 'Space': play_pause, 'Right': next_frame, 'S': video_stats,
+        })
+        player.widget._key_events.keys_callback['S'] = image_stats
+
+        QTest.keyClick(player.widget, QtCore.Qt.Key.Key_F)
+        self.assertEqual(video_filter.call_count, 1)
+        self.addCleanup(player.widget._fullscreen.exit_fullscreen, player.widget)
+        QTest.keyClick(player.widget, QtCore.Qt.Key.Key_F11)
+        self.app.processEvents()
+        self.assertTrue(player.widget.isFullScreen())
+        for key in (QtCore.Qt.Key.Key_F, QtCore.Qt.Key.Key_Space,
+                    QtCore.Qt.Key.Key_Right, QtCore.Qt.Key.Key_S):
+            QTest.keyClick(player.widget, key)
+        self.assertEqual(video_filter.call_count, 2)
+        play_pause.assert_called_once()
+        next_frame.assert_called_once()
+        image_stats.assert_called_once()
+        video_stats.assert_not_called()
+        image_stats.return_value = False
+        QTest.keyClick(player.widget, QtCore.Qt.Key.Key_S)
+        self.assertEqual(image_stats.call_count, 2)
+        video_stats.assert_called_once()
+
+        QTest.keyClick(player.widget, QtCore.Qt.Key.Key_Escape)
+        self.app.processEvents()
+        self.assertFalse(player.widget.isFullScreen())
+        QTest.keyClick(player.widget, QtCore.Qt.Key.Key_F)
+        self.assertEqual(video_filter.call_count, 3)
+
     def test_center_play_pause_visibility_and_action(self):
         with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp") as provider:
             provider.return_value.get_time.return_value = 0.0

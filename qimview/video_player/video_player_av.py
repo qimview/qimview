@@ -296,6 +296,12 @@ class VideoPlayerAV(VideoPlayerBase):
         self._center_play_pause.setVisible(not playing or self._center_hover)
 
     def eventFilter(self, watched, event):
+        if (watched is self.widget and event.type() == QtCore.QEvent.Type.KeyPress
+                and self.widget.isWindow() and self.widget.isFullScreen()):
+            self.widget.keyPressEvent(event)
+            if not event.isAccepted():
+                self.keyPressEvent(event)
+            return True
         if watched is self.widget and event.type() == QtCore.QEvent.Type.Resize:
             self._position_controls_overlay()
         elif watched is self.widget and event.type() == QtCore.QEvent.Type.MouseMove and isinstance(event, QtGui.QMouseEvent):
