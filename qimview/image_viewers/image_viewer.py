@@ -497,7 +497,7 @@ class ImageViewer:
         if not self._show_text:
             return
         if self._display_timing: self.start_timing()
-        color = QtGui.QColor(255, 50, 50, 255) if self.is_active else QtGui.QColor(50, 50, 255, 255)
+        color = QtGui.QColor(255, 150, 150, 255) if self.is_active else QtGui.QColor(150, 150, 255, 255)
         painter.setPen(color)
         # Compute font size base on widget size
         if font_size == -1:
@@ -508,7 +508,7 @@ class ImageViewer:
         font = QtGui.QFont('Decorative', font_size)
         # font.setBold(True)
         painter.setFont(font)
-        painter.setBackground(QtGui.QColor(250, 250, 250, int(0.75*255)))
+        painter.setBackground(QtGui.QColor(10, 10, 10, int(0.75*255)))
         painter.setBackgroundMode(QtGui.Qt.BGMode.OpaqueMode)
         text_options = \
             QtCore.Qt.AlignmentFlag.AlignTop  | \
