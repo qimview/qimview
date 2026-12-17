@@ -41,6 +41,12 @@ class FullScreenHelper:
                 widget.setParent(None)
                 if toplevel_parent: widget.setGeometry(toplevel_parent.geometry())
                 widget.showFullScreen()
+                fullscreen_window = widget.windowHandle()
+                owner_window = toplevel_parent.windowHandle() if toplevel_parent else None
+                if fullscreen_window is not None and owner_window is not None:
+                    fullscreen_window.setTransientParent(owner_window)
+                widget.raise_()
+                widget.activateWindow()
                 return True
         return False
 

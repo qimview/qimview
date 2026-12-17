@@ -406,7 +406,10 @@ PYBIND11_MODULE(decode_video_py, m) {
             ARG(num_threads) = 4,
             ARG(thread_type) = "FRAME",
             ARG(enable_audio) = true)
-    .def("nextFrame",        &AV::VideoDecoder::nextFrame, "Decode next video frame", ARG(convert) = true)
+    // Release the GIL: decoding (I/O + codec) can take several ms per frame and is
+    // run from a Python worker thread; holding the GIL would stall the GUI thread.
+    .def("nextFrame",        &AV::VideoDecoder::nextFrame, "Decode next video frame", ARG(convert) = true,
+                             py::call_guard<py::gil_scoped_release>())
     .def("getFrame",         &AV::VideoDecoder::getFrame, py::return_value_policy::reference)
     .def("seek",             &AV::VideoDecoder::seek)
     .def("seek_file",        &AV::VideoDecoder::seek_file)

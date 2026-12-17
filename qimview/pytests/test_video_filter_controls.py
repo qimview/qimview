@@ -2,6 +2,8 @@ import unittest
 import os
 import tempfile
 import gc
+import shutil
+import subprocess
 import weakref
 from types import SimpleNamespace
 from typing import cast
@@ -161,6 +163,358 @@ class VideoFilterControlsTests(unittest.TestCase):
 
     def tearDown(self):
         self.player.close()
+
+    def test_timeline_click_seeks_to_clicked_position(self):
+        self.player.resize(800, 400)
+        self.player.show()
+        self.app.processEvents()
+        slider = self.player.play_position_gui
+        slider.setRange(0, 100)
+        slider.setValue(50)
+        changes = MagicMock()
+        slider.valueChanged.connect(changes)
+        QTest.mouseClick(slider, QtCore.Qt.MouseButton.LeftButton,
+                         pos=QtCore.QPoint(slider.width() - 1, slider.height() // 2))
+        self.assertEqual(slider.value(), 100)
+        QTest.mouseClick(slider, QtCore.Qt.MouseButton.LeftButton,
+                         pos=QtCore.QPoint(0, slider.height() // 2))
+        self.assertEqual(slider.value(), 0)
+        self.assertEqual(changes.call_count, 2)
+        slider.setInvertedAppearance(True)
+        slider.setValue(50)
+        QTest.mouseClick(slider, QtCore.Qt.MouseButton.LeftButton,
+                 pos=QtCore.QPoint(0, slider.height() // 2))
+        self.assertEqual(slider.value(), 100)
+        QTest.mouseClick(slider, QtCore.Qt.MouseButton.LeftButton,
+                 pos=QtCore.QPoint(slider.width() - 1, slider.height() // 2))
+        self.assertEqual(slider.value(), 0)
+
+    def test_timeline_preview_ignores_transient_leave_after_fullscreen(self):
+        window = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(window)
+        layout.addWidget(self.player)
+        window.resize(800, 400)
+        window.show()
+        self.app.processEvents()
+        slider = self.player.play_position_gui
+        slider.set_preview_source('preview.mp4')
+        previous_cursor = QtGui.QCursor.pos()
+        try:
+            self.assertTrue(self.player.widget._fullscreen.enter_fullscreen(self.player.widget))
+            self.app.processEvents()
+            self.assertTrue(self.player.widget._fullscreen.exit_fullscreen(self.player.widget))
+            self.app.processEvents()
+            point = slider.mapToGlobal(slider.rect().center())
+            QtGui.QCursor.setPos(point)
+            slider._preview.hover(1.0, point.x())
+            self.app.sendEvent(slider, QtCore.QEvent(QtCore.QEvent.Type.Leave))
+            self.assertTrue(slider._preview._popup.isVisible())
+            QtGui.QCursor.setPos(window.mapToGlobal(QtCore.QPoint(0, 0)))
+            self.app.sendEvent(slider, QtCore.QEvent(QtCore.QEvent.Type.Leave))
+            self.assertFalse(slider._preview._popup.isVisible())
+        finally:
+            slider.stop_preview()
+            QtGui.QCursor.setPos(previous_cursor)
+            self.player.setParent(None)
+            window.close()
+
+    def test_fullscreen_window_remains_owned_by_main_window(self):
+        window = QtWidgets.QMainWindow()
+        content = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(content)
+        layout.addWidget(self.player)
+        window.setCentralWidget(content)
+        window.resize(800, 400)
+        window.show()
+        window.activateWindow()
+        self.app.processEvents()
+        try:
+            self.assertTrue(self.player.widget._fullscreen.enter_fullscreen(self.player.widget))
+            self.app.processEvents()
+            self.assertIs(self.player.widget.windowHandle().transientParent(), window.windowHandle())
+            self.assertTrue(self.player.widget._fullscreen.exit_fullscreen(self.player.widget))
+        finally:
+            self.player.widget._fullscreen.exit_fullscreen(self.player.widget)
+            self.player.setParent(None)
+            window.close()
+
+    def test_preview_decoder_keeps_playback_decoder_position(self):
+        from qimview.video_player.timeline_preview_worker import PreviewDecoder
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'preview.avi')
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 5, (32, 32))
+            if not writer.isOpened():
+                self.skipTest('OpenCV cannot create an MJPEG video')
+            for value in (20, 60, 100, 140, 180):
+                writer.write(np.full((32, 32, 3), value, dtype=np.uint8))
+            writer.release()
+            playback = decode_lib.VideoDecoder(2)
+            self.assertTrue(playback.open(path, None, 0, 1, 'FRAME', False))
+            self.assertEqual(playback.nextFrame(), 0)
+            playback_pts = playback.getFrame().pts
+            preview = PreviewDecoder(path, 0)
+            first_time, first_image = preview.decode(0.0)
+            later_time, later_image = preview.decode(0.6)
+            self.assertLessEqual(first_time, later_time)
+            self.assertNotEqual(first_image, later_image)
+            self.assertFalse(QtGui.QImage.fromData(later_image).isNull())
+            self.assertEqual(playback.getFrame().pts, playback_pts)
+            del preview, playback
+
+    def test_preview_decoder_seeks_to_keyframe(self):
+        from qimview.video_player.timeline_preview_worker import PreviewDecoder
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'keyframes.mp4')
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'mp4v'), 10, (64, 64))
+            if not writer.isOpened():
+                self.skipTest('OpenCV cannot create an MPEG-4 video')
+            for value in range(40):
+                writer.write(np.full((64, 64, 3), value * 5, dtype=np.uint8))
+            writer.release()
+            preview = PreviewDecoder(path, 0)
+            try:
+                timestamp, image = preview.decode(2.2)
+                self.assertTrue(preview.decoder.getFrame().key_frame)
+                self.assertLessEqual(timestamp, 2.2)
+                self.assertFalse(QtGui.QImage.fromData(image).isNull())
+            finally:
+                del preview
+
+    def test_preview_decoder_handles_padded_color_formats(self):
+        from qimview.video_player.timeline_preview_worker import PreviewDecoder
+        formats = decode_lib.AVPixelFormat
+        for pixel_format, dtype, luma, chroma, interlaced, is_422 in (
+            (formats.AV_PIX_FMT_YUV420P, np.uint8, 100, 128, False, False),
+            (formats.AV_PIX_FMT_YUV422P, np.uint8, 100, 128, False, True),
+            (formats.AV_PIX_FMT_NV12, np.uint8, 100, 128, True, False),
+            (formats.AV_PIX_FMT_YUV420P10LE, np.uint16, 400, 512, False, False),
+            (formats.AV_PIX_FMT_P010LE, np.uint16, 400 << 6, 512 << 6, True, False),
+        ):
+            with self.subTest(pixel_format=pixel_format):
+                chroma_height = 8 if is_422 else 4
+                planes = [np.full((8, 16), luma, dtype=dtype)]
+                if interlaced:
+                    planes.append(np.full((chroma_height, 16), chroma, dtype=dtype))
+                else:
+                    planes.extend(np.full((chroma_height, 8), chroma, dtype=dtype) for _ in range(2))
+                frame = MagicMock()
+                frame.pts = 0
+                frame.getShape.return_value = (8, 8)
+                frame.getFormat.return_value = pixel_format
+                frame.getLinesize.side_effect = lambda index: planes[index].strides[0]
+                frame.getData.side_effect = lambda index, height, width: memoryview(planes[index])
+                decoder = PreviewDecoder.__new__(PreviewDecoder)
+                decoder.time_base = 1.0
+                decoder.decoder = MagicMock()
+                decoder.decoder.seek.return_value = True
+                decoder.decoder.nextFrame.return_value = 0
+                decoder.decoder.getFrame.return_value = frame
+                _, encoded = decoder.decode(0)
+                image = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_COLOR)
+                self.assertEqual(image.shape, (8, 8, 3))
+                self.assertGreater(float(image.mean()), 60)
+                self.assertLess(float(image.mean()), 130)
+
+    def test_preview_decoder_selects_video_stream(self):
+        from qimview.video_player.timeline_preview_worker import PreviewDecoder
+        ffmpeg = shutil.which('ffmpeg')
+        if ffmpeg is None:
+            self.skipTest('ffmpeg executable unavailable')
+        with tempfile.TemporaryDirectory() as directory:
+            inputs = []
+            for index, color in enumerate(((0, 0, 220), (0, 220, 0))):
+                path = os.path.join(directory, f'input{index}.avi')
+                writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 5, (64, 64))
+                if not writer.isOpened():
+                    self.skipTest('OpenCV cannot create an MJPEG video')
+                for _ in range(5):
+                    writer.write(np.full((64, 64, 3), color, dtype=np.uint8))
+                writer.release()
+                inputs.append(path)
+            combined = os.path.join(directory, 'streams.mkv')
+            subprocess.run([ffmpeg, '-v', 'error', '-i', inputs[0], '-i', inputs[1],
+                            '-map', '0:v:0', '-map', '1:v:0', '-c', 'copy', combined],
+                           check=True, capture_output=True)
+            preview = PreviewDecoder(combined, 1)
+            try:
+                _, encoded = preview.decode(0.0)
+                image = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_COLOR)
+                self.assertGreater(float(image[:, :, 1].mean()), float(image[:, :, 2].mean()) + 100)
+            finally:
+                del preview
+
+    def test_timeline_click_seeks_while_playing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'seek.avi')
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 25, (64, 64))
+            if not writer.isOpened():
+                self.skipTest('OpenCV cannot create an MJPEG video')
+            for value in range(100):
+                writer.write(np.full((64, 64, 3), value, dtype=np.uint8))
+            writer.release()
+            player = VideoPlayerAV(use_decode_video_py=True, codec='cpu')
+            player._audio_enabled = False
+            provider = player.frame_provider
+            try:
+                player.set_video(path)
+                player.init_video_av()
+                provider.set_time(0.0)
+                player.resize(800, 400)
+                player.show()
+                self.app.processEvents()
+                player.scheduler.set_players([player])
+                with patch.object(player.scheduler, '_display_remaining_frames'), \
+                     patch.object(player, 'display_frame'):
+                    player.scheduler.play()
+                    slider = player.play_position_gui
+                    QTest.mouseClick(slider, QtCore.Qt.MouseButton.LeftButton,
+                                     pos=QtCore.QPoint(3 * slider.width() // 4, slider.height() // 2))
+                    self.assertTrue(player.scheduler.is_running)
+                    self.assertTrue(provider.playing)
+                    self.assertGreater(provider.get_time(), 2.0)
+                    self.assertLess(abs(provider.get_time() - player.play_position), 0.1)
+            finally:
+                player.scheduler.pause()
+                player.close()
+                provider._frame = None
+                provider._frame_buffer = None
+                provider._video_stream = None
+                provider._container = None
+                player._container = None
+
+    def test_timeline_hover_shows_preview_without_seeking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'hover.avi')
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 5, (32, 32))
+            if not writer.isOpened():
+                self.skipTest('OpenCV cannot create an MJPEG video')
+            for value in (20, 60, 100, 140, 180):
+                writer.write(np.full((32, 32, 3), value, dtype=np.uint8))
+            writer.release()
+            window = QtWidgets.QMainWindow()
+            splitter = QtWidgets.QSplitter()
+            tabs = QtWidgets.QTabWidget()
+            page = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(page)
+            with patch('qimview.video_player.video_player_av.VideoFrameProviderCpp'):
+                player = VideoPlayerAV(page, use_decode_video_py=True)
+            layout.addWidget(player)
+            tabs.addTab(page, 'Video')
+            splitter.addWidget(QtWidgets.QWidget())
+            splitter.addWidget(tabs)
+            splitter.setSizes([200, 600])
+            window.setCentralWidget(splitter)
+            player.set_video(path)
+            slider = player.play_position_gui
+            slider.blockSignals(True)
+            slider.setRange(0, 8000)
+            slider.setValue(1000)
+            slider.blockSignals(False)
+            window.resize(800, 400)
+            window.show()
+            self.app.processEvents()
+            try:
+                point = QtCore.QPoint(slider.width() // 2, slider.height() // 2)
+                event = QtGui.QMouseEvent(
+                    QtCore.QEvent.Type.MouseMove, QtCore.QPointF(point),
+                    QtCore.QPointF(slider.mapToGlobal(point)), QtCore.Qt.MouseButton.NoButton,
+                    QtCore.Qt.MouseButton.NoButton, QtCore.Qt.KeyboardModifier.NoModifier,
+                )
+                self.app.sendEvent(slider, event)
+                self.assertIs(slider._preview._popup.windowHandle().transientParent(),
+                              slider.window().windowHandle())
+                for _ in range(100):
+                    pixmap = slider._preview._image.pixmap()
+                    if pixmap is not None and not pixmap.isNull():
+                        break
+                    QTest.qWait(50)
+                self.assertTrue(slider._preview._popup.isVisible())
+                self.assertIsNotNone(slider._preview._image.pixmap())
+                self.assertFalse(slider._preview._image.pixmap().isNull())
+                self.assertEqual(slider.value(), 1000)
+                global_x = slider.mapToGlobal(point).x()
+                slider._preview.hover(0.6, global_x)
+                slider._preview._timer.stop()
+                slider._preview._request()
+                self.assertTrue(slider._preview._inflight)
+                slider._preview.hover(0.2, global_x)
+                slider._preview._timer.stop()
+                slider._preview._request()
+                for _ in range(100):
+                    pixmap = slider._preview._image.pixmap()
+                    if pixmap is not None and not pixmap.isNull():
+                        break
+                    QTest.qWait(50)
+                self.assertFalse(slider._preview._image.pixmap().isNull())
+                pixel = slider._preview._image.pixmap().toImage().pixelColor(16, 16)
+                self.assertLess(pixel.red(), 90)
+                self.assertTrue(player.widget._fullscreen.enter_fullscreen(player.widget))
+                self.app.processEvents()
+                point = QtCore.QPoint(slider.width() // 2, slider.height() // 2)
+                event = QtGui.QMouseEvent(
+                    QtCore.QEvent.Type.MouseMove, QtCore.QPointF(point),
+                    QtCore.QPointF(slider.mapToGlobal(point)), QtCore.Qt.MouseButton.NoButton,
+                    QtCore.Qt.MouseButton.NoButton, QtCore.Qt.KeyboardModifier.NoModifier,
+                )
+                self.app.sendEvent(slider, event)
+                self.assertIs(slider._preview._popup.windowHandle().transientParent(),
+                              slider.window().windowHandle())
+                for _ in range(100):
+                    pixmap = slider._preview._image.pixmap()
+                    if pixmap is not None and not pixmap.isNull():
+                        break
+                    QTest.qWait(50)
+                self.assertTrue(slider._preview._popup.isVisible())
+                self.assertFalse(slider._preview._image.pixmap().isNull())
+                self.assertTrue(player.widget._fullscreen.exit_fullscreen(player.widget))
+                self.app.processEvents()
+                point = QtCore.QPoint(slider.width() // 2, slider.height() // 2)
+                event = QtGui.QMouseEvent(
+                    QtCore.QEvent.Type.MouseMove, QtCore.QPointF(point),
+                    QtCore.QPointF(slider.mapToGlobal(point)), QtCore.Qt.MouseButton.NoButton,
+                    QtCore.Qt.MouseButton.NoButton, QtCore.Qt.KeyboardModifier.NoModifier,
+                )
+                self.app.sendEvent(slider, event)
+                self.assertIs(slider._preview._popup.windowHandle().transientParent(),
+                              slider.window().windowHandle())
+                for _ in range(100):
+                    pixmap = slider._preview._image.pixmap()
+                    if pixmap is not None and not pixmap.isNull():
+                        break
+                    QTest.qWait(50)
+                self.assertTrue(slider._preview._popup.isVisible())
+                self.assertFalse(slider._preview._image.pixmap().isNull())
+                with patch.object(QtGui.QCursor, 'pos', return_value=slider.mapToGlobal(QtCore.QPoint(-10, -10))):
+                    self.app.sendEvent(slider, QtCore.QEvent(QtCore.QEvent.Type.Leave))
+                self.assertFalse(slider._preview._popup.isVisible())
+                player.set_video(path + ':1')
+                self.assertIsNone(slider._preview._process)
+                self.assertEqual(slider._preview._filename, path)
+                self.assertEqual(slider._preview._stream_index, 1)
+                QTest.qWait(50)
+                self.assertIsNone(slider._preview._process)
+            finally:
+                player.widget._fullscreen.exit_fullscreen(player.widget)
+                player.close()
+                window.close()
+                self.assertIsNone(slider._preview._process)
+
+    def test_timeline_preview_handles_unreadable_video(self):
+        slider = self.player.play_position_gui
+        slider.set_preview_source(os.path.join(tempfile.gettempdir(), 'missing-qimview-preview.mp4'))
+        self.player.resize(800, 400)
+        self.player.show()
+        self.app.processEvents()
+        try:
+            slider._preview.hover(1.0, slider.mapToGlobal(slider.rect().center()).x())
+            for _ in range(100):
+                if slider._preview._image.text() == 'Preview unavailable':
+                    break
+                QTest.qWait(50)
+            self.assertEqual(slider._preview._image.text(), 'Preview unavailable')
+            self.assertTrue(slider._preview._popup.isVisible())
+        finally:
+            slider.stop_preview()
 
     def test_audio_volume_popup_and_mute(self):
         with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp"):
