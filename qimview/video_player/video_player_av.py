@@ -16,6 +16,7 @@ from qimview.utils.viewer_image                        import ViewerImage, Image
 from qimview.video_player.video_scheduler              import VideoScheduler
 from qimview.video_player.video_player_base            import VideoPlayerBase, ImageViewerClass
 from qimview.video_player.video_player_key_events      import VideoPlayerKeyEvents
+from qimview.video_player.audio_timeline               import AudioTimelineWidget
 from qimview.video_player.video_frame                  import VideoFrame
 
 try:
@@ -102,6 +103,15 @@ class VideoPlayerAV(VideoPlayerBase):
         self._audio_timer = QtCore.QTimer(self)
         self._audio_timer.setInterval(10)
         self._audio_timer.timeout.connect(self._pump_audio)
+        self._audio_timeline = AudioTimelineWidget(self.widget)
+        self._audio_timeline_button = QtWidgets.QToolButton(self)
+        self._audio_timeline_button.setCheckable(True)
+        self._audio_timeline_button.setText("Waveform")
+        self._audio_timeline_button.setToolTip("Show audio waveform timeline")
+        self._audio_timeline_button.setAccessibleName("Show audio waveform timeline")
+        self._audio_timeline_button.toggled.connect(self._audio_timeline.set_timeline_visible)
+        self._audio_timeline_button.hide()
+        self.play_position_gui.valueChanged.connect(self._update_audio_timeline_position)
 
         # Key event class
         self._key_events   : VideoPlayerKeyEvents   = VideoPlayerKeyEvents(self)
@@ -226,9 +236,14 @@ class VideoPlayerAV(VideoPlayerBase):
         )
         self._filter_controls_overlay.setStyleSheet(overlay_style)
         self._controls_overlay.setStyleSheet(overlay_style)
-        controls_layout = QtWidgets.QHBoxLayout(self._controls_overlay)
+        controls_layout = QtWidgets.QVBoxLayout(self._controls_overlay)
         controls_layout.setContentsMargins(8, 4, 8, 4)
+        mute_index = self._hor_layout.indexOf(self._audio_mute_button)
+        if mute_index >= 0:
+            self._hor_layout.insertWidget(mute_index + 1, self._audio_timeline_button)
         controls_layout.addLayout(self._hor_layout)
+        controls_layout.addWidget(self._audio_timeline)
+        self._audio_timeline_button.toggled.connect(self._position_controls_overlay)
 
         self.widget.installEventFilter(self)
         for overlay in (self._filter_controls_overlay, self._controls_overlay):
@@ -480,6 +495,11 @@ class VideoPlayerAV(VideoPlayerBase):
             self._filename = filename
             self._video_stream_number = 0
         self.play_position_gui.set_preview_source(self._filename, self._video_stream_number)
+        self._audio_timeline_button.setChecked(False)
+        self._audio_timeline_button.hide()
+        self._audio_timeline.set_source(
+            self._filename, self._video_stream_number, 0.0, False
+        )
         self._basename = os.path.basename(self._filename)
         self._audio_available = False
         self._audio_mute_button.hide()
@@ -699,6 +719,7 @@ class VideoPlayerAV(VideoPlayerBase):
 
     def closeEvent(self, event):
         self.play_position_gui.stop_preview()
+        self._audio_timeline.stop()
         self._stop_audio()
         # Save event list
         if self.event_recorder is not None:
@@ -803,6 +824,14 @@ class VideoPlayerAV(VideoPlayerBase):
             and self._frame_provider.has_audio
         )
         self._audio_mute_button.setVisible(self._audio_available)
+        self._audio_timeline.set_source(
+            self._filename, self._video_stream_number,
+            self._frame_provider._duration, self._audio_available,
+        )
+        self._audio_timeline_button.setVisible(self._audio_available)
+        if not self._audio_available:
+            self._audio_timeline_button.setChecked(False)
+        self._audio_timeline.set_position(self.play_position)
         if self._audio_available:
             self._ensure_audio_sink()
 
@@ -833,6 +862,9 @@ class VideoPlayerAV(VideoPlayerBase):
         self.play_position_gui.setTextFormat(lambda p: f"{p.float:0.2f}/{int(p.float*self._frame_provider._framerate+0.5)}")
 
         self._initialized = True
+
+    def _update_audio_timeline_position(self, _value=None):
+        self._audio_timeline.set_position(self.play_position)
 
     def init_and_display(self):
         if not self._initialized:
