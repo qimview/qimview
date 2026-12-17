@@ -162,6 +162,102 @@ class VideoFilterControlsTests(unittest.TestCase):
     def tearDown(self):
         self.player.close()
 
+    def test_audio_volume_popup_and_mute(self):
+        with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp"):
+            player = VideoPlayerAV(use_decode_video_py=True)
+        self.addCleanup(player.close)
+        player._audio_available = True
+        player.set_audio_enabled(True)
+        self.assertFalse(player._audio_mute_button.isHidden())
+        self.assertEqual(player._audio_volume_slider.orientation(), QtCore.Qt.Orientation.Vertical)
+        self.assertFalse(player._audio_volume_slider.isVisible())
+        option = QtWidgets.QStyleOptionToolButton()
+        player._audio_mute_button.initStyleOption(option)
+        arrow = player.style().subControlRect(
+            QtWidgets.QStyle.ComplexControl.CC_ToolButton, option,
+            QtWidgets.QStyle.SubControl.SC_ToolButtonMenu, player._audio_mute_button,
+        ).center()
+        popup_visible = []
+        def close_popup():
+            popup_visible.append(player._audio_volume_slider.isVisible())
+            player._audio_volume_slider.setFocus()
+            QTest.keyClick(player._audio_volume_slider, QtCore.Qt.Key.Key_Up)
+            player._audio_volume_menu.close()
+        QtCore.QTimer.singleShot(100, close_popup)
+        QTest.mouseClick(player._audio_mute_button, QtCore.Qt.MouseButton.LeftButton, pos=arrow)
+        self.assertEqual(popup_visible, [True])
+        self.assertEqual(player._audio_volume_slider.value(), 71)
+
+        self.assertTrue(player.widget._fullscreen.enter_fullscreen(player.widget))
+        self.addCleanup(player.widget._fullscreen.exit_fullscreen, player.widget)
+        player._audio_volume_menu.popup(player._audio_mute_button.mapToGlobal(QtCore.QPoint(0, 0)))
+        self.app.processEvents()
+        self.assertTrue(player._audio_volume_slider.isVisible())
+        player._audio_volume_menu.close()
+        self.assertTrue(player.widget._fullscreen.exit_fullscreen(player.widget))
+
+        player._audio_sink = MagicMock()
+        player._audio_mute_button.click()
+        player._audio_sink.setVolume.assert_called_with(0.0)
+        player._audio_volume_slider.setValue(30)
+        player._audio_sink.setVolume.assert_called_with(0.0)
+        player._audio_mute_button.click()
+        player._audio_sink.setVolume.assert_called_with(0.3)
+        player._audio_volume_menu.popup(player._audio_mute_button.mapToGlobal(QtCore.QPoint(0, 0)))
+        self.app.processEvents()
+        with patch.object(player, '_stop_audio'):
+            player.set_audio_enabled(False)
+        self.assertTrue(player._audio_mute_button.isHidden())
+        self.assertFalse(player._audio_volume_menu.isVisible())
+
+    def test_playback_speed_popup(self):
+        with patch("qimview.video_player.video_player_av.VideoFrameProviderCpp"):
+            player = VideoPlayerAV(use_decode_video_py=True)
+        self.addCleanup(player.close)
+        slider = player.playback_speed_gui
+        self.assertEqual(slider.orientation(), QtCore.Qt.Orientation.Vertical)
+        self.assertEqual((slider.minimum(), slider.maximum()), (-300, 300))
+        self.assertEqual(player._playback_speed_button.text(), '1.00x')
+        self.assertFalse(slider.isVisible())
+        popup_visible = []
+        pressed = MagicMock()
+        released = MagicMock()
+        slider.sliderPressed.connect(pressed)
+        slider.sliderReleased.connect(released)
+        def close_popup():
+            popup_visible.append(slider.isVisible())
+            option = QtWidgets.QStyleOptionSlider()
+            slider.initStyleOption(option)
+            handle = slider.style().subControlRect(
+                QtWidgets.QStyle.ComplexControl.CC_Slider, option,
+                QtWidgets.QStyle.SubControl.SC_SliderHandle, slider,
+            ).center()
+            QTest.mousePress(slider, QtCore.Qt.MouseButton.LeftButton, pos=handle)
+            QTest.mouseRelease(slider, QtCore.Qt.MouseButton.LeftButton, pos=handle)
+            slider.setValue(100)
+            player._playback_speed_menu.close()
+        QtCore.QTimer.singleShot(100, close_popup)
+        with patch.object(player, 'set_play_position') as set_play_position:
+            QTest.mouseClick(player._playback_speed_button, QtCore.Qt.MouseButton.LeftButton)
+            set_play_position.assert_called_once_with(fromGUI=True)
+        self.assertEqual(popup_visible, [True])
+        pressed.assert_called_once()
+        released.assert_called_once()
+        self.assertEqual(player.scheduler._playback_speed, 2.0)
+        self.assertEqual(player._playback_speed_button.text(), '2.00x')
+        self.assertEqual(slider.label.text(), 'x 2.00')
+        slider.reset()
+        self.assertEqual(player.scheduler._playback_speed, 1.0)
+        self.assertEqual(player._playback_speed_button.text(), '1.00x')
+        self.assertTrue(player.widget._fullscreen.enter_fullscreen(player.widget))
+        self.addCleanup(player.widget._fullscreen.exit_fullscreen, player.widget)
+        player._playback_speed_menu.popup(player._playback_speed_button.mapToGlobal(QtCore.QPoint(0, 0)))
+        self.app.processEvents()
+        self.assertTrue(slider.isVisible())
+        player._playback_speed_menu.close()
+        self.assertTrue(player.widget._fullscreen.exit_fullscreen(player.widget))
+        self.app.processEvents()
+
     def test_filter_grid_reflows(self):
         sliders = self.player.filter_params_gui
         controls = [slider.parentWidget() for slider in (
