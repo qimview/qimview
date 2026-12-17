@@ -479,6 +479,7 @@ class VideoPlayerAV(VideoPlayerBase):
         else:
             self._filename = filename
             self._video_stream_number = 0
+        self.play_position_gui.set_preview_source(self._filename, self._video_stream_number)
         self._basename = os.path.basename(self._filename)
         self._audio_available = False
         self._audio_mute_button.hide()
@@ -697,6 +698,7 @@ class VideoPlayerAV(VideoPlayerBase):
         self.widget.image_id += 1
 
     def closeEvent(self, event):
+        self.play_position_gui.stop_preview()
         self._stop_audio()
         # Save event list
         if self.event_recorder is not None:

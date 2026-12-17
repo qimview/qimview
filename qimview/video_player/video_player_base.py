@@ -9,6 +9,7 @@ from qimview.image_viewers.image_filter_parameters     import ImageFilterParamet
 from qimview.image_viewers.image_filter_parameters_gui import ImageFilterParametersGui
 from qimview.image_viewers.image_viewer                import ImageViewer
 from qimview.image_viewers.fullscreen_helper           import FullScreenHelper
+from qimview.video_player.timeline_slider              import TimelineSlider
 
 # Class that derives from ImageViewer
 ImageViewerClass = NewType('ImageViewerClass', ImageViewer)
@@ -253,7 +254,7 @@ class VideoPlayerBase(QtWidgets.QWidget):
         # Position slider
         self._play_position = NumericParameter()
         self._play_position.float_scale = 10000 #  Higher scale to handle high FPS like 800
-        self.play_position_gui = NumericParameterGui(name="sec:", param=self._play_position)
+        self.play_position_gui = TimelineSlider(name="sec:", param=self._play_position)
         self.play_position_gui.decimals = 4
         self.play_position_gui.set_pressed_callback(self.pause)
         self.play_position_gui.set_released_callback(self.reset_play)
@@ -329,6 +330,7 @@ class VideoPlayerBase(QtWidgets.QWidget):
     def closeEvent(self, event):
         # do stuff
         print("closing player")
+        self.play_position_gui.stop_preview()
         self.pause()
         can_exit=True
         if can_exit:
