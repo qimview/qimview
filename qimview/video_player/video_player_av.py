@@ -784,10 +784,16 @@ class VideoPlayerAV(VideoPlayerBase):
             else:
                 device_type = self._codec if self._codec != 'cpu' else None
             self._container = decode_lib.VideoDecoder(VideoConfig.framebuffer_max_size + 2)
-            self._container.open(self._filename, device_type, self._video_stream_number,
-                                 num_threads=VideoConfig.decoder_thread_count,
-                                 thread_type=VideoConfig.decoder_thread_type,
-                                 enable_audio=self._audio_enabled)
+            # The ffmpeg 'async' protocol reads the file in a background thread, so that
+            # I/O stalls (e.g. on network shares) do not block decoding.
+            for filename in (f"async:file:{self._filename}", self._filename):
+                self._container = decode_lib.VideoDecoder(VideoConfig.framebuffer_max_size + 2)
+                if self._container.open(filename, device_type, self._video_stream_number,
+                                        num_threads=VideoConfig.decoder_thread_count,
+                                        thread_type=VideoConfig.decoder_thread_type,
+                                        enable_audio=self._audio_enabled):
+                    break
+                print_warning(f"Failed to open {filename}")
         else:
             self._container = av.open(self._filename)
         self._frame_provider.set_input_container(self._container, self._video_stream_number)
