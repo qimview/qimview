@@ -4,6 +4,7 @@ import logging
 import sys
 
 from qimview.utils.qt_imports import QtCore, QtGui, QtWidgets
+from qimview.video_player.video_player_config import VideoConfig
 
 
 logger = logging.getLogger(__name__)
@@ -11,7 +12,6 @@ logger = logging.getLogger(__name__)
 
 class TimelinePreview(QtCore.QObject):
     _RESULT_PREFIX = 'QIMVIEW_TIMELINE_PREVIEW:'
-    _PREVIEW_COUNT = 10
     def __init__(self, slider):
         super().__init__(slider)
         self._slider = slider
@@ -71,13 +71,17 @@ class TimelinePreview(QtCore.QObject):
         self._stream_index = stream_index
 
     def precompute(self, end_position):
-        if not self._filename or end_position <= 0:
+        count = VideoConfig.timeline_preview_count
+        if not self._filename or end_position <= 0 or count == 0:
             return
         self._cache.clear()
-        self._cache_positions = [
-            end_position * i / (self._PREVIEW_COUNT - 1)
-            for i in range(self._PREVIEW_COUNT)
-        ]
+        if count == 1:
+            self._cache_positions = [end_position / 2]
+        else:
+            self._cache_positions = [
+                end_position * i / (count - 1)
+                for i in range(count)
+            ]
         self._idle_timer.stop()
         self._start_process()
         self._send_pending()

@@ -2,6 +2,7 @@ import unittest
 import base64
 import json
 import os
+import runpy
 import tempfile
 import gc
 import shutil
@@ -21,6 +22,7 @@ from qimview.image_viewers.gl_image_viewer_base import GLImageViewerBase
 from qimview.video_player.video_player_av import VideoPlayerAV
 from qimview.video_player.video_player_base import VideoPlayerBase
 from qimview.video_player.video_scheduler import VideoScheduler
+from qimview.video_player import video_player_config
 from qimview.video_player.video_frame_provider_cpp import VideoFrameProviderCpp
 from qimview.video_player.video_frame_buffer_cpp import VideoFrameBufferCpp
 from qimview.video_player.video_frame import VideoFrame
@@ -293,6 +295,9 @@ class VideoFilterControlsTests(unittest.TestCase):
             slider = self.player.play_position_gui
             preview = slider._preview
             slider.set_preview_source(path)
+            count_patch = patch.object(video_player_config.VideoConfig, 'timeline_preview_count', 10)
+            count_patch.start()
+            self.addCleanup(count_patch.stop)
             slider.precompute_previews(3.8)
             try:
                 for _ in range(200):
@@ -329,6 +334,49 @@ class VideoFilterControlsTests(unittest.TestCase):
                 self.assertFalse(preview._cache)
             finally:
                 slider.stop_preview()
+
+    def test_timeline_preview_count_configuration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'qimview.cfg')
+            with patch('os.path.expanduser', return_value=path):
+                result = runpy.run_path(video_player_config.__file__)
+                self.assertEqual(result['VideoConfig'].timeline_preview_count, 10)
+                with open(path, 'w', encoding='utf-8') as config:
+                    config.write('[VIDEOPLAYER]\n')
+                result = runpy.run_path(video_player_config.__file__)
+                self.assertEqual(result['VideoConfig'].timeline_preview_count, 10)
+                for value, expected in (('0', 0), ('1', 1), ('4', 4)):
+                    with self.subTest(value=value):
+                        with open(path, 'w', encoding='utf-8') as config:
+                            config.write(f'[VIDEOPLAYER]\ntimeline_preview_count = {value}\n')
+                        result = runpy.run_path(video_player_config.__file__)
+                        self.assertEqual(result['VideoConfig'].timeline_preview_count, expected)
+                for value in ('-1', 'invalid'):
+                    with self.subTest(value=value):
+                        with open(path, 'w', encoding='utf-8') as config:
+                            config.write(f'[VIDEOPLAYER]\ntimeline_preview_count = {value}\n')
+                        with self.assertRaises(ValueError):
+                            runpy.run_path(video_player_config.__file__)
+
+    def test_timeline_precompute_uses_configured_count(self):
+        slider = self.player.play_position_gui
+        preview = slider._preview
+        for count, positions in ((0, []), (1, [5.0]), (3, [0.0, 5.0, 10.0])):
+            with self.subTest(count=count):
+                slider.set_preview_source('preview.mp4')
+                with patch.object(video_player_config.VideoConfig, 'timeline_preview_count', count), \
+                     patch.object(preview, '_start_process') as start, \
+                     patch.object(preview, '_send_pending'):
+                    slider.precompute_previews(10.0)
+                    self.assertEqual(preview._cache_positions, positions)
+                    self.assertEqual(start.call_count, int(count > 0))
+                    if count == 0:
+                        preview.hover(4.0, 0)
+                        preview._timer.stop()
+                        preview._request()
+                        self.assertEqual(preview._pending['position'], 4.0)
+                        start.assert_called_once()
+                preview.stop()
 
     def test_timeline_hover_requests_take_priority_over_precomputation(self):
         slider = self.player.play_position_gui
@@ -481,7 +529,8 @@ class VideoFilterControlsTests(unittest.TestCase):
             provider = player.frame_provider
             try:
                 player.set_video(path)
-                player.init_video_av()
+                with patch.object(video_player_config.VideoConfig, 'timeline_preview_count', 10):
+                    player.init_video_av()
                 self.assertIsNotNone(player.play_position_gui._preview._process)
                 provider.set_time(0.0)
                 player.resize(800, 400)

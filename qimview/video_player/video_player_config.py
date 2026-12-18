@@ -23,6 +23,7 @@ class VideoConfig:
     decoder_thread_type  : str = "FRAME"
     decoder_thread_count : int = 4
     framebuffer_max_size : int = 10
+    timeline_preview_count : int = 10
     hardware_decoder_priority: ClassVar[list[str]] = ['']
 
 if res:
@@ -34,10 +35,15 @@ if res:
                                                    fallback=VideoConfig.decoder_thread_count)
     VideoConfig.framebuffer_max_size = config.getint('VIDEOPLAYER', 'framebuffer_max_size',
                                                    fallback=VideoConfig.framebuffer_max_size)
+    VideoConfig.timeline_preview_count = config.getint('VIDEOPLAYER', 'timeline_preview_count',
+                                                      fallback=VideoConfig.timeline_preview_count)
+    if VideoConfig.timeline_preview_count < 0:
+        raise ValueError('VIDEOPLAYER timeline_preview_count must be non-negative')
     VideoConfig.hardware_decoder_priority = config.get('VIDEOPLAYER', 'hardware_decoder_priority',
                                                    fallback=','.join(VideoConfig.hardware_decoder_priority)).split(',')
     print(f"{VideoConfig.mipmap_max_level=}")
     print(f"{VideoConfig.decoder_thread_type=}")
     print(f"{VideoConfig.decoder_thread_count=}")
     print(f"{VideoConfig.framebuffer_max_size=}")
+    print(f"{VideoConfig.timeline_preview_count=}")
     print(f"{VideoConfig.hardware_decoder_priority=}")
