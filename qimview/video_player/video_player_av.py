@@ -846,6 +846,9 @@ class VideoPlayerAV(VideoPlayerBase):
                                            self._play_position.float_scale)]
         print_log(f"range = {self._play_position.range}")
         self.play_position_gui.setRange(0, self._play_position.range[1])
+        self.play_position_gui.precompute_previews(
+            self._play_position.range[1] / self._play_position.float_scale
+        )
         # Limit number of ticks to avoid too much clutter
         slider_tick_interval = max(10, int(self._play_position.range[1]/20))
         # Get ticks to match a number of seconds if possible

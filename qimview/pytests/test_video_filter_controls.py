@@ -1,4 +1,6 @@
 import unittest
+import base64
+import json
 import os
 import tempfile
 import gc
@@ -261,7 +263,7 @@ class VideoFilterControlsTests(unittest.TestCase):
             self.assertEqual(playback.getFrame().pts, playback_pts)
             del preview, playback
 
-    def test_preview_decoder_seeks_to_keyframe(self):
+    def test_preview_decoder_seeks_to_requested_frame(self):
         from qimview.video_player.timeline_preview_worker import PreviewDecoder
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'keyframes.mp4')
@@ -274,11 +276,133 @@ class VideoFilterControlsTests(unittest.TestCase):
             preview = PreviewDecoder(path, 0)
             try:
                 timestamp, image = preview.decode(2.2)
-                self.assertTrue(preview.decoder.getFrame().key_frame)
-                self.assertLessEqual(timestamp, 2.2)
+                self.assertAlmostEqual(timestamp, 2.2, places=2)
                 self.assertFalse(QtGui.QImage.fromData(image).isNull())
             finally:
                 del preview
+
+    def test_timeline_precomputes_and_refines_hover_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'cached-preview.avi')
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 5, (32, 32))
+            if not writer.isOpened():
+                self.skipTest('OpenCV cannot create an MJPEG video')
+            for value in range(20):
+                writer.write(np.full((32, 32, 3), value * 10, dtype=np.uint8))
+            writer.release()
+            slider = self.player.play_position_gui
+            preview = slider._preview
+            slider.set_preview_source(path)
+            slider.precompute_previews(3.8)
+            try:
+                for _ in range(200):
+                    if len(preview._cache) == 10:
+                        break
+                    QTest.qWait(25)
+                self.assertEqual(len(preview._cache), 10)
+                self.assertEqual(list(preview._cache), [3.8 * i / 9 for i in range(10)])
+                self.player.show()
+                self.app.processEvents()
+                preview.hover(1.2, slider.mapToGlobal(slider.rect().center()).x())
+                closest = min(preview._cache, key=lambda value: abs(value - 1.2))
+                cached_time, cached_image = preview._cache[closest]
+                self.assertEqual(preview._image.pixmap().toImage(), cached_image)
+                self.assertNotAlmostEqual(cached_time, 1.2, places=2)
+                serial = preview._serial
+                preview.hover(1.2, 0)
+                self.assertEqual(preview._serial, serial)
+                for _ in range(200):
+                    if preview._exact_serial == serial:
+                        break
+                    QTest.qWait(25)
+                self.assertEqual(preview._exact_serial, serial)
+                pixel = preview._image.pixmap().toImage().pixelColor(16, 16)
+                self.assertLess(abs(pixel.red() - 60), 10)
+                preview.hide()
+                self.assertFalse(preview._popup.isVisible())
+                slider.precompute_previews(3.8)
+                self.assertTrue(preview._inflight)
+                slider.set_preview_source(path + '.other')
+                self.assertFalse(preview._cache)
+                self.assertIsNone(preview._process)
+                QTest.qWait(50)
+                self.assertFalse(preview._cache)
+            finally:
+                slider.stop_preview()
+
+    def test_timeline_hover_requests_take_priority_over_precomputation(self):
+        slider = self.player.play_position_gui
+        preview = slider._preview
+        slider.set_preview_source('preview.mp4')
+        process = MagicMock()
+        process.state.return_value = QtCore.QProcess.ProcessState.Running
+        preview._process = process
+        preview._cache_positions = [0.0, 10.0]
+        image = QtGui.QImage(8, 8, QtGui.QImage.Format.Format_RGB32)
+        image.fill(QtGui.QColor('red'))
+        data = QtCore.QByteArray()
+        buffer = QtCore.QBuffer(data)
+        self.assertTrue(buffer.open(QtCore.QIODevice.OpenModeFlag.WriteOnly))
+        self.assertTrue(image.save(buffer, 'PNG'))
+        encoded = base64.b64encode(bytes(data)).decode('ascii')
+
+        def deliver(request_id, timestamp):
+            result = {'id': request_id, 'timestamp': timestamp, 'image': encoded}
+            line = preview._RESULT_PREFIX + json.dumps(result) + '\n'
+            process.canReadLine.side_effect = [True, False]
+            process.readLine.return_value = QtCore.QByteArray(line.encode())
+            with patch.object(preview, 'sender', return_value=process):
+                preview._read_output()
+
+        try:
+            preview._send_pending()
+            preview.hover(4.0, 0)
+            preview._timer.stop()
+            preview._request()
+            deliver(-1, 0.0)
+            self.assertIn(0.0, preview._cache)
+            self.assertEqual(preview._inflight_request['position'], 4.0)
+            old_serial = preview._serial
+            preview.hover(8.0, 0)
+            preview._timer.stop()
+            preview._request()
+            deliver(old_serial, 4.0)
+            self.assertIsNone(preview._exact_serial)
+            self.assertEqual(preview._inflight_request['position'], 8.0)
+            deliver(preview._serial, 8.0)
+            self.assertEqual(preview._exact_serial, preview._serial)
+            self.assertEqual(preview._inflight_request['position'], 10.0)
+            deliver(-1, 10.0)
+            self.assertEqual(preview._exact_serial, preview._serial)
+            self.assertEqual(preview._time.text(), '0:08')
+        finally:
+            preview._process = None
+            preview.stop()
+
+    def test_preview_decoder_decodes_past_keyframe(self):
+        from qimview.video_player.timeline_preview_worker import PreviewDecoder
+        planes = [np.full((8, 8), 100, dtype=np.uint8),
+                  np.full((4, 4), 128, dtype=np.uint8),
+                  np.full((4, 4), 128, dtype=np.uint8)]
+        frames = []
+        for pts in (0, 1, 2):
+            frame = MagicMock()
+            frame.pts = pts
+            frame.getShape.return_value = (8, 8)
+            frame.getFormat.return_value = decode_lib.AVPixelFormat.AV_PIX_FMT_YUV420P
+            frame.getLinesize.side_effect = lambda index: planes[index].strides[0]
+            frame.getData.side_effect = lambda index, height, width: memoryview(planes[index])
+            frames.append(frame)
+        decoder = PreviewDecoder.__new__(PreviewDecoder)
+        decoder.time_base = 1.0
+        decoder.decoder = MagicMock()
+        decoder.decoder.seek.return_value = True
+        decoder.decoder.nextFrame.return_value = 0
+        decoder.decoder.getFrame.side_effect = frames
+        timestamp, image = decoder.decode(1.5)
+        self.assertEqual(timestamp, 2.0)
+        self.assertEqual(decoder.decoder.nextFrame.call_count, 3)
+        self.assertFalse(QtGui.QImage.fromData(image).isNull())
 
     def test_preview_decoder_handles_padded_color_formats(self):
         from qimview.video_player.timeline_preview_worker import PreviewDecoder
@@ -358,6 +482,7 @@ class VideoFilterControlsTests(unittest.TestCase):
             try:
                 player.set_video(path)
                 player.init_video_av()
+                self.assertIsNotNone(player.play_position_gui._preview._process)
                 provider.set_time(0.0)
                 player.resize(800, 400)
                 player.show()

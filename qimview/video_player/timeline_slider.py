@@ -15,6 +15,9 @@ class TimelineSlider(NumericParameterGui):
     def stop_preview(self):
         self._preview.stop()
 
+    def precompute_previews(self, end_position):
+        self._preview.precompute(end_position)
+
     def _value_at_position(self, event):
         option = QtWidgets.QStyleOptionSlider()
         self.initStyleOption(option)

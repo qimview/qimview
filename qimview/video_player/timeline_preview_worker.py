@@ -25,6 +25,10 @@ class PreviewDecoder:
         if not self.decoder.seek(timestamp) or self.decoder.nextFrame() != 0:
             raise RuntimeError('Could not decode preview frame')
         frame = self.decoder.getFrame()
+        while frame.pts * self.time_base < position - self.time_base * 1e-6:
+            if self.decoder.nextFrame() != 0:
+                raise RuntimeError('Could not decode preview frame at requested position')
+            frame = self.decoder.getFrame()
         pixel_format = frame.getFormat()
         formats = decode_lib.AVPixelFormat
         if pixel_format in (formats.AV_PIX_FMT_YUV420P, formats.AV_PIX_FMT_YUVJ420P,

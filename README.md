@@ -13,6 +13,8 @@ Main features are:
   * display histogram
 * **multiple image viewer** to compare a set of images
 * **video player** with multiple video comparison and synchronization
+  * Timeline hover shows a background-precomputed preview, then a frame at the
+    pointed position after 700 ms of stillness.
   * Optional audio waveform timeline loads progressively using the native FFmpeg decoder.
     Its orange curve shows heuristic transient strength, not a ball-hit probability.
     Rebuild the `decode_video_py` extension after updating its C++ sources.
