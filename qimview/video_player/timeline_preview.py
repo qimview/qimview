@@ -15,6 +15,7 @@ class TimelinePreview(QtCore.QObject):
     def __init__(self, slider):
         super().__init__(slider)
         self._slider = slider
+        self._anchor = slider
         self._filename = None
         self._stream_index = 0
         self._process = None
@@ -86,9 +87,10 @@ class TimelinePreview(QtCore.QObject):
         self._start_process()
         self._send_pending()
 
-    def hover(self, position, global_x):
+    def hover(self, position, global_x, anchor=None):
         if not self._filename:
             return
+        self._anchor = anchor if anchor is not None else self._slider
         changed = not self._hovered or position != self._position
         self._idle_timer.stop()
         self._hovered = True
@@ -103,7 +105,7 @@ class TimelinePreview(QtCore.QObject):
         self._popup.adjustSize()
         self._popup.winId()
         popup_window = self._popup.windowHandle()
-        parent_window = self._slider.window().windowHandle()
+        parent_window = self._anchor.window().windowHandle()
         if popup_window is not None and popup_window.transientParent() is not parent_window:
             popup_window.setTransientParent(parent_window)
         self._move_popup()
@@ -120,17 +122,17 @@ class TimelinePreview(QtCore.QObject):
         self._time.setText(self._time_text(timestamp))
 
     def _move_popup(self):
-        screen = QtGui.QGuiApplication.screenAt(self._slider.mapToGlobal(self._slider.rect().center()))
+        screen = QtGui.QGuiApplication.screenAt(self._anchor.mapToGlobal(self._anchor.rect().center()))
         if screen is None:
-            screen = self._slider.screen()
-        point = self._slider.mapToGlobal(QtCore.QPoint(0, 0))
+            screen = self._anchor.screen()
+        point = self._anchor.mapToGlobal(QtCore.QPoint(0, 0))
         x = self._global_x - self._popup.width() // 2
         y = point.y() - self._popup.height() - 6
         if screen is not None:
             bounds = screen.availableGeometry()
             x = max(bounds.left(), min(x, bounds.right() - self._popup.width() + 1))
             if y < bounds.top():
-                y = point.y() + self._slider.height() + 6
+                y = point.y() + self._anchor.height() + 6
             y = max(bounds.top(), min(y, bounds.bottom() - self._popup.height() + 1))
         self._popup.move(x, y)
 
@@ -251,6 +253,10 @@ class TimelinePreview(QtCore.QObject):
         self._popup.hide()
         if self._process is not None and not self._cache_positions and not self._inflight:
             self._idle_timer.start()
+
+    def hide_for(self, anchor):
+        if self._anchor is anchor:
+            self.hide()
 
     def stop(self):
         self.hide()

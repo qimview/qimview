@@ -7,6 +7,12 @@ from qimview.video_player.audio_waveform_worker import RESULT_PREFIX
 
 
 class AudioTimelineWidget(QtWidgets.QWidget):
+    scrub_started = QtCore.Signal()
+    scrub_moved = QtCore.Signal(float)
+    scrub_finished = QtCore.Signal()
+    hover_moved = QtCore.Signal(float, int)
+    hover_left = QtCore.Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._filename = None
@@ -21,6 +27,8 @@ class AudioTimelineWidget(QtWidgets.QWidget):
         self._loading = False
         self._has_result = False
         self._process = None
+        self._dragging = False
+        self.setMouseTracking(True)
         self.setToolTip('Orange curve: transient strength, not a ball-hit probability')
         self.setMinimumHeight(48)
         self.setMaximumHeight(64)
@@ -65,6 +73,62 @@ class AudioTimelineWidget(QtWidgets.QWidget):
         self.setVisible(visible)
         if visible:
             self._start_worker()
+
+    def cancel_scrub(self):
+        was_dragging = self._dragging
+        self._dragging = False
+        return was_dragging
+
+    def _timeline_rect(self):
+        return self.rect().adjusted(8, 5, -8, -5)
+
+    def _position_at(self, x):
+        rect = self._timeline_rect()
+        span = max(1, rect.width() - 1)
+        fraction = max(0.0, min(1.0, (x - rect.left()) / span))
+        return fraction * self._duration
+
+    def _hover_at(self, event):
+        self.hover_moved.emit(self._position_at(event.position().x()),
+                              event.globalPosition().toPoint().x())
+
+    def mousePressEvent(self, event):
+        if self._available and event.button() == QtCore.Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self.scrub_started.emit()
+            self.scrub_moved.emit(self._position_at(event.position().x()))
+            self._hover_at(event)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._available:
+            position = self._position_at(event.position().x())
+            if self._dragging:
+                self.scrub_moved.emit(position)
+            self._hover_at(event)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._dragging and event.button() == QtCore.Qt.MouseButton.LeftButton:
+            self.scrub_moved.emit(self._position_at(event.position().x()))
+            self._dragging = False
+            self.scrub_finished.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event):
+        if not self.rect().contains(self.mapFromGlobal(QtGui.QCursor.pos())):
+            self.hover_left.emit()
+        super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        self.hover_left.emit()
+        if self.cancel_scrub():
+            self.scrub_finished.emit()
+        super().hideEvent(event)
 
     def stop(self):
         process = self._process
@@ -180,7 +244,7 @@ class AudioTimelineWidget(QtWidgets.QWidget):
     def paintEvent(self, _event):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, False)
-        rect = self.rect().adjusted(8, 5, -8, -5)
+        rect = self._timeline_rect()
         center_y = rect.center().y()
         center_line = QtGui.QPen(QtGui.QColor(255, 255, 255, 55))
         painter.setPen(center_line)
@@ -191,6 +255,7 @@ class AudioTimelineWidget(QtWidgets.QWidget):
             if message:
                 painter.setPen(QtGui.QColor(220, 226, 234))
                 painter.drawText(rect, QtCore.Qt.AlignmentFlag.AlignCenter, message)
+            self._draw_playhead(painter, rect)
             return
 
         if self._error or self._loading:
@@ -239,6 +304,9 @@ class AudioTimelineWidget(QtWidgets.QWidget):
             painter.setPen(QtGui.QPen(QtGui.QColor(255, 180, 90), 1.5))
             painter.drawPath(path)
 
+        self._draw_playhead(painter, rect)
+
+    def _draw_playhead(self, painter, rect):
         if self._duration > 0:
             position_x = rect.left() + round(
                 min(1.0, self._position / self._duration) * max(0, rect.width() - 1)

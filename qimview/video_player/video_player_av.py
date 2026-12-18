@@ -104,6 +104,13 @@ class VideoPlayerAV(VideoPlayerBase):
         self._audio_timer.setInterval(10)
         self._audio_timer.timeout.connect(self._pump_audio)
         self._audio_timeline = AudioTimelineWidget(self.widget)
+        self._audio_timeline.scrub_started.connect(lambda: self.play_position_gui.setSliderDown(True))
+        self._audio_timeline.scrub_moved.connect(self._seek_from_audio_timeline)
+        self._audio_timeline.scrub_finished.connect(lambda: self.play_position_gui.setSliderDown(False))
+        self._audio_timeline.hover_moved.connect(self._preview_audio_timeline)
+        self._audio_timeline.hover_left.connect(
+            lambda: self.play_position_gui._preview.hide_for(self._audio_timeline)
+        )
         self._audio_timeline_button = QtWidgets.QToolButton(self)
         self._audio_timeline_button.setCheckable(True)
         self._audio_timeline_button.setText("Waveform")
@@ -484,6 +491,7 @@ class VideoPlayerAV(VideoPlayerBase):
         Args:
             filename (string): filename or filename:stream_number
         """
+        self._cancel_audio_timeline_scrub()
         # Pause video if running
         self.pause()
         res = re.match(r'^(.*):(\d+)$', filename)
@@ -718,6 +726,7 @@ class VideoPlayerAV(VideoPlayerBase):
         self.widget.image_id += 1
 
     def closeEvent(self, event):
+        self._cancel_audio_timeline_scrub()
         self.play_position_gui.stop_preview()
         self._audio_timeline.stop()
         self._stop_audio()
@@ -868,6 +877,21 @@ class VideoPlayerAV(VideoPlayerBase):
 
     def _update_audio_timeline_position(self, _value=None):
         self._audio_timeline.set_position(self.play_position)
+
+    def _seek_from_audio_timeline(self, position):
+        slider = self.play_position_gui
+        slider.setValue(round(position * slider.param.float_scale))
+
+    def _preview_audio_timeline(self, position, global_x):
+        slider = self.play_position_gui
+        position = min(position, slider.maximum() / slider.param.float_scale)
+        slider._preview.hover(position, global_x, self._audio_timeline)
+
+    def _cancel_audio_timeline_scrub(self):
+        if self._audio_timeline.cancel_scrub():
+            blocker = QtCore.QSignalBlocker(self.play_position_gui)
+            self.play_position_gui.setSliderDown(False)
+            del blocker
 
     def init_and_display(self):
         if not self._initialized:

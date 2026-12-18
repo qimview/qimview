@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import cv2
 import numpy as np
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 from qimview.video_player.audio_timeline import AudioTimelineWidget
@@ -225,6 +225,31 @@ class AudioTimelineWidgetTests(unittest.TestCase):
         timeline.set_timeline_visible(True)
         self.assertFalse(timeline.isVisible())
 
+    def test_waveform_scrub_clamps_drag_and_ignores_other_buttons(self):
+        timeline = AudioTimelineWidget()
+        timeline.resize(320, 52)
+        timeline.set_source('video.mp4', 0, 10.0, True)
+        timeline.show()
+        positions = []
+        timeline.scrub_moved.connect(positions.append)
+        QTest.mouseClick(timeline, QtCore.Qt.MouseButton.RightButton,
+                         pos=timeline.rect().center())
+        self.assertEqual(positions, [])
+        QTest.mousePress(timeline, QtCore.Qt.MouseButton.LeftButton,
+                         pos=timeline.rect().center())
+        for x in (-20, timeline.width() + 20):
+            point = QtCore.QPoint(x, timeline.height() // 2)
+            event = QtGui.QMouseEvent(
+                QtCore.QEvent.Type.MouseMove, QtCore.QPointF(point),
+                QtCore.QPointF(timeline.mapToGlobal(point)), QtCore.Qt.MouseButton.NoButton,
+                QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier,
+            )
+            self.app.sendEvent(timeline, event)
+        self.assertEqual(positions[-2:], [0.0, 10.0])
+        QTest.mouseRelease(timeline, QtCore.Qt.MouseButton.LeftButton,
+                           pos=timeline.rect().center())
+        timeline.close()
+
     def test_waveform_widget_paints_loaded_data_and_playhead(self):
         timeline = AudioTimelineWidget()
         timeline.resize(320, 52)
@@ -239,6 +264,164 @@ class AudioTimelineWidgetTests(unittest.TestCase):
         timeline.render(image)
 
         self.assertFalse(image.isNull())
+        timeline.close()
+
+    def test_waveform_scrubs_slider_and_shares_hover_preview(self):
+        from qimview.video_player.video_player_av import VideoPlayerAV
+
+        player = VideoPlayerAV(use_decode_video_py=True, codec='cpu')
+        scheduler = MagicMock()
+        timeline = player._audio_timeline
+        slider = player.play_position_gui
+        try:
+            player.resize(900, 500)
+            player.show()
+            timeline.set_source('video.mp4', 0, 10.0, True)
+            timeline.set_waveform([(-0.5, 0.5)] * 10)
+            timeline.show()
+            slider.set_preview_source('video.mp4')
+            preview = slider._preview
+            image = QtGui.QImage(8, 8, QtGui.QImage.Format.Format_RGB32)
+            image.fill(QtGui.QColor('red'))
+            preview._cache[0.0] = (0.0, image)
+            slider.setRange(0, 90000)
+            self.app.processEvents()
+            rect = timeline._timeline_rect()
+            y = rect.center().y()
+
+            with patch.object(player, '_scheduler', scheduler), \
+                 patch.object(player, 'set_play_position') as seek:
+                for playing in (True, False):
+                    with self.subTest(playing=playing):
+                        scheduler.reset_mock()
+                        scheduler.is_running = playing
+                        seek.reset_mock()
+                        QTest.mousePress(timeline, QtCore.Qt.MouseButton.LeftButton,
+                                         pos=QtCore.QPoint(rect.left(), y))
+                        self.assertTrue(slider.isSliderDown())
+                        scheduler.pause.assert_called_once()
+                        seek.assert_not_called()
+                        QTest.mouseMove(timeline, QtCore.QPoint(rect.right(), y))
+                        self.assertEqual(slider.value(), slider.maximum())
+                        self.assertAlmostEqual(timeline._position, 9.0)
+                        self.assertIs(preview._anchor, timeline)
+                        self.assertEqual(preview._position, 9.0)
+                        self.assertFalse(preview._image.pixmap().isNull())
+                        self.assertIs(preview._cache[0.0][1], image)
+                        preview.hide_for(slider)
+                        self.assertTrue(preview._popup.isVisible())
+                        QTest.mouseRelease(timeline, QtCore.Qt.MouseButton.LeftButton,
+                                           pos=QtCore.QPoint(rect.right(), y))
+                        self.assertFalse(slider.isSliderDown())
+                        seek.assert_called_once_with(fromGUI=True)
+                        self.assertEqual(scheduler.play.call_count, int(playing))
+
+                with patch.object(QtGui.QCursor, 'pos', return_value=timeline.mapToGlobal(
+                        QtCore.QPoint(-10, -10))):
+                    self.app.sendEvent(timeline, QtCore.QEvent(QtCore.QEvent.Type.Leave))
+                self.assertFalse(preview._popup.isVisible())
+                scheduler.reset_mock()
+                scheduler.is_running = True
+                seek.reset_mock()
+                QTest.mousePress(timeline, QtCore.Qt.MouseButton.LeftButton,
+                                 pos=QtCore.QPoint(rect.center().x(), y))
+                timeline.hide()
+                self.assertFalse(slider.isSliderDown())
+                seek.assert_called_once_with(fromGUI=True)
+                scheduler.play.assert_called_once()
+        finally:
+            player.close()
+
+    def test_waveform_hover_refines_shared_cached_preview(self):
+        from qimview.video_player.video_player_av import VideoPlayerAV
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'waveform-preview.avi')
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 5, (32, 32))
+            if not writer.isOpened():
+                self.skipTest('OpenCV cannot create an MJPEG video')
+            for value in range(20):
+                writer.write(np.full((32, 32, 3), value * 10, dtype=np.uint8))
+            writer.release()
+            player = VideoPlayerAV(use_decode_video_py=True, codec='cpu')
+            slider = player.play_position_gui
+            timeline = player._audio_timeline
+            try:
+                player.resize(900, 500)
+                player.show()
+                slider.setRange(0, 38000)
+                slider.set_preview_source(path)
+                timeline.set_source(path, 0, 4.0, True)
+                timeline.set_waveform([(-0.5, 0.5)])
+                timeline.show()
+                self.app.processEvents()
+                with patch('qimview.video_player.timeline_preview.VideoConfig.timeline_preview_count', 3):
+                    slider.precompute_previews(3.8)
+                preview = slider._preview
+                for _ in range(200):
+                    if len(preview._cache) == 3:
+                        break
+                    QTest.qWait(25)
+                self.assertEqual(len(preview._cache), 3)
+                rect = timeline._timeline_rect()
+                point = QtCore.QPoint(rect.left() + (rect.width() - 1) * 3 // 10, rect.center().y())
+                event = QtGui.QMouseEvent(
+                    QtCore.QEvent.Type.MouseMove, QtCore.QPointF(point),
+                    QtCore.QPointF(timeline.mapToGlobal(point)), QtCore.Qt.MouseButton.NoButton,
+                    QtCore.Qt.MouseButton.NoButton, QtCore.Qt.KeyboardModifier.NoModifier,
+                )
+                self.app.sendEvent(timeline, event)
+                self.assertIs(preview._anchor, timeline)
+                self.assertFalse(preview._image.pixmap().isNull())
+                serial = preview._serial
+                for _ in range(200):
+                    if preview._exact_serial == serial:
+                        break
+                    QTest.qWait(25)
+                self.assertEqual(preview._exact_serial, serial)
+                pixel = preview._image.pixmap().toImage().pixelColor(16, 16)
+                self.assertLess(abs(pixel.red() - 60), 10)
+                self.assertEqual(slider.value(), 0)
+            finally:
+                player.close()
+
+    def test_waveform_scrub_cancelled_when_video_changes(self):
+        from qimview.video_player.video_player_av import VideoPlayerAV
+
+        player = VideoPlayerAV(use_decode_video_py=True, codec='cpu')
+        timeline = player._audio_timeline
+        slider = player.play_position_gui
+        try:
+            player.resize(900, 500)
+            player.show()
+            timeline.set_source('video.mp4', 0, 10.0, True)
+            timeline.set_waveform([(-0.5, 0.5)])
+            timeline.show()
+            slider.setRange(0, 90000)
+            self.app.processEvents()
+            with patch.object(player, 'set_play_position') as seek:
+                QTest.mousePress(timeline, QtCore.Qt.MouseButton.LeftButton,
+                                 pos=timeline._timeline_rect().center())
+                self.assertTrue(slider.isSliderDown())
+                player.set_video('other.mp4')
+                self.assertFalse(slider.isSliderDown())
+                self.assertFalse(timeline._dragging)
+                seek.assert_not_called()
+        finally:
+            player.close()
+
+    def test_waveform_playhead_is_visible_while_loading(self):
+        timeline = AudioTimelineWidget()
+        timeline.resize(320, 52)
+        timeline.set_source('video.mp4', 0, 10.0, True)
+        timeline.set_position(5.0)
+        timeline.show()
+        image = QtGui.QImage(timeline.size(), QtGui.QImage.Format.Format_ARGB32)
+        image.fill(QtGui.QColor(0, 0, 0, 0))
+        timeline.render(image)
+        rect = timeline._timeline_rect()
+        x = rect.left() + round((rect.width() - 1) / 2)
+        self.assertGreater(image.pixelColor(x, rect.top()).red(), 100)
         timeline.close()
 
     def test_progressive_batches_remain_visible_while_loading(self):

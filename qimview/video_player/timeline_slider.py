@@ -54,10 +54,10 @@ class TimelineSlider(NumericParameterGui):
 
     def leaveEvent(self, event):
         if not self.rect().contains(self.mapFromGlobal(QtGui.QCursor.pos())):
-            self._preview.hide()
+            self._preview.hide_for(self)
         super().leaveEvent(event)
 
     def event(self, evt):
         if evt.type() == QtCore.QEvent.Type.Hide:
-            self._preview.hide()
+            self._preview.hide_for(self)
         return super().event(evt)

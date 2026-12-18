@@ -20,6 +20,7 @@ Main features are:
     precomputation, or 1 to cache the middle of the video.
   * Optional audio waveform timeline loads progressively using the native FFmpeg decoder.
     Its orange curve shows heuristic transient strength, not a ball-hit probability.
+    Click or drag the waveform to seek, and hover to see video previews.
     Rebuild the `decode_video_py` extension after updating its C++ sources.
 * image **filters** can be applied:
   * black/white level
